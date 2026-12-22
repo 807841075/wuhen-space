@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="theme-color" content="#0d1014" />
+  <title>无痕空间</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- 顶部窄栏（约 44px） -->
+    <header id="topbar" class="topbar">
+      <div class="topbar-left">
+        <span id="conn-dot" class="conn-dot connecting" aria-hidden="true"></span>
+        <span id="presence-text" class="presence-text">在线 0 人</span>
+      </div>
+      <div class="topbar-right">
+        <span class="mode-indicator">
+          <span id="mode-text">无痕中</span>
+          <span class="mode-dot" aria-hidden="true"></span>
+        </span>
+      </div>
+    </header>
+
+    <!-- 连接状态横幅 -->
+    <div id="banner" class="banner" role="status" aria-live="polite" hidden>
+      <span id="banner-text"></span>
+      <button id="banner-retry" class="banner-btn" type="button" hidden>立即重试</button>
+    </div>
+
+    <!-- 消息区（仅本轮，可滚动） -->
+    <main id="message-area" class="message-area" aria-live="polite" aria-label="消息区">
+      <div id="empty-state" class="empty-state">还没有人说话，先打个招呼</div>
+      <ul id="message-list" class="message-list"></ul>
+    </main>
+
+    <!-- 底部输入区 -->
+    <footer id="composer" class="composer">
+      <div id="input-row" class="input-row">
+        <textarea
+          id="input"
+          class="input"
+          rows="1"
+          placeholder="说点什么…"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          aria-label="消息输入框"
+        ></textarea>
+        <button id="send-btn" class="send-btn" type="button">发送</button>
+      </div>
+      <p id="composer-hint" class="composer-hint" role="status" aria-live="polite" hidden></p>
+      <p class="disclaimer">本空间不留记录，消息看完即消散。但请勿发送需要长期保存或涉及敏感隐私的内容。</p>
+    </footer>
+  </div>
+
+  <!-- 首次进入：无痕确认遮罩（只弹一次） -->
+  <div id="ack-overlay" class="overlay" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="ack-title">
+      <h1 id="ack-title" class="sheet-title">进入无痕空间之前</h1>
+      <p class="sheet-sub">这里不留记录，但「无痕」有边界，请先了解：</p>
+      <ul class="ack-list">
+        <li><strong>截图、录屏拦不住。</strong>对方仍可截屏或录屏把消息保存下来，本空间无法阻止。</li>
+        <li><strong>无痕 ≠ 不可截屏。</strong>无痕只代表服务端不落盘、不提供任何历史记录。</li>
+        <li><strong>网络元数据仍存在。</strong>传输层的 IP、时间等平台侧网络元数据不由本空间控制。</li>
+        <li><strong>中继重启即清空。</strong>消息只存在内存里，服务一重启就全部消失，无法恢复。</li>
+        <li><strong>不适用于留痕场景。</strong>工作留痕、监管留痕等需要长期保存的场景请勿使用。</li>
+      </ul>
+      <button id="ack-btn" class="primary-btn" type="button">我已知悉</button>
+    </div>
+  </div>
+
+  <!-- 临时昵称遮罩（仅存内存，刷新需重输） -->
+  <div id="nick-overlay" class="overlay" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="nick-title">
+      <h1 id="nick-title" class="sheet-title">给自己起个临时昵称</h1>
+      <p class="sheet-sub">昵称只在本次页面内存中保存，刷新就要重输，不会写入任何存储。</p>
+      <input
+        id="nick-input"
+        class="text-input"
+        type="text"
+        maxlength="24"
+        placeholder="例如：夜航船"
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        aria-label="临时昵称"
+      />
+      <button id="nick-btn" class="primary-btn" type="button">进入空间</button>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

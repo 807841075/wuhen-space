@@ -1,0 +1,1020 @@
+(function () {
+  'use strict';
+
+  /* ================================================================
+   * 常量
+   * ================================================================ */
+
+  // 唯一允许写入 localStorage 的标记：无痕声明确认状态（布尔，不含任何消息/昵称）
+  const ACK_KEY = 'ephemeral_ack_v1';
+
+  const DEFAULT_TTL = 60;
+  const MAX_LEN = 500;
+  const RATE_LIMIT_MS = 500;
+  const RATE_LOCK_MS = 650;
+  const MAX_ONLINE = 50;
+  const HIDDEN_DISCONNECT_MS = 30000;
+  const PONG_INTERVAL_MS = 25000;
+  const PLACEHOLDER_MS = 3000;
+  const NOTICE_MS = 4000;
+  const TICK_MS = 500;
+  const RECONNECT_BASE_MS = 1000;
+  const RECONNECT_MAX_MS = 5000;
+  const HINT_MS = 2500;
+  const BANNER_FLASH_MS = 4000;
+
+  const AVATAR_COLORS = [
+    '#5b8def',
+    '#7c5cff',
+    '#e0669a',
+    '#e08a4a',
+    '#3fae8f',
+    '#3aa6c9',
+    '#b06fd6',
+    '#d05c5c',
+  ];
+
+  /* ================================================================
+   * 运行时状态（全部只在 JS 内存里，刷新即空）
+   * ================================================================ */
+
+  const state = {
+    userId: '',
+    nick: '',
+    avatar: '',
+    readonly: false,
+    presetNick: '',
+    onlineCount: 0,
+    connected: false,
+    everConnected: false,
+    reconnectAttempt: 0,
+    reconnectTimer: null,
+    es: null,
+    /** 主动断开（隐藏超时 / 退出）后抑制自动重连 */
+    suppressReconnect: false,
+    lastSendAt: 0,
+    sendLocked: false,
+    started: false,
+    hintTimer: null,
+    stickyHintText: '',
+    bannerTimer: null,
+    pongTimer: null,
+    tickTimer: null,
+    lockTimer: null,
+    hiddenTimer: null,
+  };
+
+  /** msgId -> 消息记录（含 DOM 引用），仅内存。 */
+  const messages = new Map();
+
+  /** 占位/系统提示的临时定时器，清空消息区时一并清理。 */
+  const transientTimers = new Set();
+
+  const dom = {};
+
+  /* ================================================================
+   * 工具函数
+   * ================================================================ */
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function randomId() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+    return 'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  }
+
+  function parseJson(text) {
+    try {
+      return JSON.parse(text);
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function firstChar(nick) {
+    const chars = Array.from(String(nick || '').trim());
+    return chars.length > 0 ? chars[0] : '匿';
+  }
+
+  function colorForNick(nick) {
+    const chars = Array.from(String(nick || ''));
+    let hash = 0;
+    for (let i = 0; i < chars.length; i += 1) {
+      hash = (hash * 31 + chars[i].codePointAt(0)) % 1000003;
+    }
+    return AVATAR_COLORS[hash % AVATAR_COLORS.length];
+  }
+
+  function isAcked() {
+    try {
+      return window.localStorage.getItem(ACK_KEY) === '1';
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function markAcked() {
+    try {
+      window.localStorage.setItem(ACK_KEY, '1');
+    } catch (err) {
+      /* 隐私模式或存储被禁用：忽略，仅本次会话内不再弹 */
+    }
+  }
+
+  /* ================================================================
+   * 提示 / 横幅 / 顶栏
+   * ================================================================ */
+
+  function showHint(text, ms) {
+    if (state.hintTimer) {
+      clearTimeout(state.hintTimer);
+      state.hintTimer = null;
+    }
+    dom.composerHint.textContent = text;
+    dom.composerHint.hidden = false;
+    const delay = typeof ms === 'number' ? ms : HINT_MS;
+    state.hintTimer = setTimeout(function () {
+      state.hintTimer = null;
+      dom.composerHint.textContent = state.stickyHintText;
+      dom.composerHint.hidden = state.stickyHintText === '';
+    }, delay);
+  }
+
+  function setStickyHint(text) {
+    state.stickyHintText = text || '';
+    if (state.hintTimer) return; // 临时提示显示中，结束后自动回落到 sticky
+    dom.composerHint.textContent = state.stickyHintText;
+    dom.composerHint.hidden = state.stickyHintText === '';
+  }
+
+  function showBanner(text, ms, withRetry, isInfo) {
+    if (state.bannerTimer) {
+      clearTimeout(state.bannerTimer);
+      state.bannerTimer = null;
+    }
+    dom.bannerText.textContent = text;
+    dom.bannerRetry.hidden = !withRetry;
+    dom.banner.classList.toggle('is-info', isInfo === true);
+    dom.banner.hidden = false;
+    if (typeof ms === 'number' && ms > 0) {
+      state.bannerTimer = setTimeout(function () {
+        state.bannerTimer = null;
+        hideBanner();
+      }, ms);
+    }
+  }
+
+  function hideBanner() {
+    dom.banner.hidden = true;
+    dom.bannerText.textContent = '';
+    dom.bannerRetry.hidden = true;
+  }
+
+  function setConnDot(status) {
+    dom.connDot.classList.remove('live', 'connecting', 'offline');
+    dom.connDot.classList.add(status);
+  }
+
+  function updatePresenceText() {
+    dom.presenceText.textContent = '在线 ' + state.onlineCount + ' 人';
+  }
+
+  /* ================================================================
+   * 消息渲染
+   * ================================================================ */
+
+  function updateEmptyState() {
+    dom.emptyState.hidden = dom.messageList.children.length > 0;
+  }
+
+  function updateCountdown(rec, now) {
+    if (!rec.el) return;
+    const total = Math.max(1, rec.ttl * 1000);
+    const remain = Math.max(0, rec.ts + total - now);
+    const ratio = Math.max(0, Math.min(1, remain / total));
+    if (rec.barEl) rec.barEl.style.transform = 'scaleX(' + ratio.toFixed(3) + ')';
+    if (rec.timeEl) rec.timeEl.textContent = Math.ceil(remain / 1000) + 's';
+    rec.el.classList.toggle('urgent', remain <= 10000);
+  }
+
+  /**
+   * 渲染一条消息（乐观渲染与服务端广播共用）。
+   * @param {{msgId:string,userId:string,nick:string,avatar:string,text:string,ts:number,ttl:number,status:string}} input
+   */
+  function addMessage(input) {
+    const rec = {
+      msgId: input.msgId,
+      userId: input.userId || '',
+      nick: input.nick || '匿名',
+      avatar: input.avatar || firstChar(input.nick),
+      text: input.text || '',
+      ts: input.ts || Date.now(),
+      ttl: input.ttl || DEFAULT_TTL,
+      status: input.status || 'sent',
+      el: null,
+      nickEl: null,
+      textEl: null,
+      timeEl: null,
+      barEl: null,
+      avatarEl: null,
+    };
+
+    const li = document.createElement('li');
+    li.className = 'msg';
+    li.dataset.msgId = rec.msgId;
+    if (rec.status === 'pending') li.classList.add('pending');
+    if (rec.status === 'failed') li.classList.add('failed');
+    if (rec.userId && rec.userId === state.userId) li.classList.add('mine');
+
+    const avatarEl = document.createElement('div');
+    avatarEl.className = 'avatar';
+    avatarEl.style.background = colorForNick(rec.nick);
+    avatarEl.textContent = rec.avatar;
+
+    const body = document.createElement('div');
+    body.className = 'msg-body';
+
+    const meta = document.createElement('div');
+    meta.className = 'msg-meta';
+    const nickEl = document.createElement('span');
+    nickEl.className = 'msg-nick';
+    nickEl.textContent = rec.nick;
+    const timeEl = document.createElement('span');
+    timeEl.className = 'msg-time';
+    timeEl.textContent = rec.ttl + 's';
+    meta.appendChild(nickEl);
+    meta.appendChild(timeEl);
+
+    const textEl = document.createElement('div');
+    textEl.className = 'msg-text';
+    textEl.textContent = rec.text;
+
+    const countEl = document.createElement('div');
+    countEl.className = 'countdown';
+    const barEl = document.createElement('i');
+    barEl.className = 'countdown-bar';
+    countEl.appendChild(barEl);
+
+    body.appendChild(meta);
+    body.appendChild(textEl);
+    body.appendChild(countEl);
+
+    li.appendChild(avatarEl);
+    li.appendChild(body);
+
+    li.addEventListener('click', function () {
+      onMessageClick(rec.msgId);
+    });
+
+    rec.el = li;
+    rec.avatarEl = avatarEl;
+    rec.nickEl = nickEl;
+    rec.textEl = textEl;
+    rec.timeEl = timeEl;
+    rec.barEl = barEl;
+
+    messages.set(rec.msgId, rec);
+    dom.messageList.appendChild(li);
+    updateCountdown(rec, Date.now());
+    updateEmptyState();
+    scrollToBottom();
+    return rec;
+  }
+
+  function scrollToBottom() {
+    try {
+      dom.messageArea.scrollTop = dom.messageArea.scrollHeight;
+    } catch (err) {
+      /* 忽略 */
+    }
+  }
+
+  /** 消息消散：移除消息并显示 3 秒「消息已消散」占位（本地到期与服务端 expire 事件共用，幂等）。 */
+  function dissolveMessage(msgId) {
+    const rec = messages.get(msgId);
+    if (!rec) return;
+    messages.delete(msgId);
+    const li = rec.el;
+    if (li && li.parentNode) {
+      const ph = document.createElement('li');
+      ph.className = 'msg-placeholder';
+      ph.textContent = '消息已消散';
+      li.parentNode.replaceChild(ph, li);
+      const timer = setTimeout(function () {
+        transientTimers.delete(timer);
+        if (ph.parentNode) ph.parentNode.removeChild(ph);
+        updateEmptyState();
+      }, PLACEHOLDER_MS);
+      transientTimers.add(timer);
+    }
+    updateEmptyState();
+  }
+
+  function addSystemNotice(text) {
+    if (!text) return;
+    const li = document.createElement('li');
+    li.className = 'system-notice';
+    li.textContent = String(text);
+    dom.messageList.appendChild(li);
+    updateEmptyState();
+    scrollToBottom();
+    const timer = setTimeout(function () {
+      transientTimers.delete(timer);
+      if (li.parentNode) li.parentNode.removeChild(li);
+      updateEmptyState();
+    }, NOTICE_MS);
+    transientTimers.add(timer);
+  }
+
+  /** 清空消息区（内存 + DOM + 占位定时器）。 */
+  function clearMessages() {
+    messages.clear();
+    transientTimers.forEach(function (t) {
+      clearTimeout(t);
+    });
+    transientTimers.clear();
+    dom.messageList.innerHTML = '';
+    updateEmptyState();
+  }
+
+  function tick() {
+    const now = Date.now();
+    const ids = Array.from(messages.keys());
+    for (let i = 0; i < ids.length; i += 1) {
+      const rec = messages.get(ids[i]);
+      if (!rec) continue;
+      const remain = rec.ts + rec.ttl * 1000 - now;
+      if (remain <= 0) {
+        dissolveMessage(rec.msgId);
+      } else {
+        updateCountdown(rec, now);
+      }
+    }
+  }
+
+  /* ================================================================
+   * 发送
+   * ================================================================ */
+
+  function refreshComposerState() {
+    const crowded = state.onlineCount > MAX_ONLINE;
+    const blocked = state.readonly || crowded;
+    dom.inputRow.hidden = state.readonly;
+    dom.input.disabled = blocked || state.sendLocked;
+    dom.sendBtn.disabled = blocked || state.sendLocked;
+    if (crowded && !state.readonly) {
+      setStickyHint('当前人多，已暂停发送');
+    } else {
+      setStickyHint('');
+    }
+  }
+
+  function lockInputBriefly(text) {
+    showHint(text, RATE_LOCK_MS + 400);
+    state.sendLocked = true;
+    refreshComposerState();
+    if (state.lockTimer) clearTimeout(state.lockTimer);
+    state.lockTimer = setTimeout(function () {
+      state.lockTimer = null;
+      state.sendLocked = false;
+      refreshComposerState();
+      if (!state.readonly && !dom.input.disabled) {
+        try {
+          dom.input.focus();
+        } catch (err) {
+          /* 忽略 */
+        }
+      }
+    }, RATE_LOCK_MS);
+  }
+
+  function markSent(msgId, data) {
+    const rec = messages.get(msgId);
+    if (!rec) return;
+    rec.status = 'sent';
+    if (data && typeof data.ts === 'number') rec.ts = data.ts;
+    if (data && typeof data.ttl === 'number') rec.ttl = data.ttl;
+    if (rec.el) {
+      rec.el.classList.remove('pending', 'failed');
+    }
+    updateCountdown(rec, Date.now());
+  }
+
+  function markFailed(msgId) {
+    const rec = messages.get(msgId);
+    if (!rec) return;
+    rec.status = 'failed';
+    if (rec.el) {
+      rec.el.classList.remove('pending');
+      rec.el.classList.add('failed');
+      rec.el.title = '发送失败，点击重发';
+    }
+  }
+
+  function onMessageClick(msgId) {
+    const rec = messages.get(msgId);
+    if (!rec || rec.status !== 'failed') return;
+    if (state.readonly) return;
+    rec.status = 'pending';
+    if (rec.el) {
+      rec.el.classList.remove('failed');
+      rec.el.classList.add('pending');
+      rec.el.removeAttribute('title');
+    }
+    deliver(rec);
+  }
+
+  /**
+   * 提交一条消息到中继。同一 msgId 重发时服务端幂等去重，不会产生重复消息。
+   * @param {{msgId:string,text:string,ttl:number}} rec
+   */
+  function deliver(rec) {
+    const payload = {
+      msgId: rec.msgId,
+      text: rec.text,
+      ttl: rec.ttl,
+      nick: state.nick,
+      avatar: state.avatar,
+      userId: state.userId,
+      readonly: state.readonly,
+    };
+
+    return fetch('/api/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      cache: 'no-store',
+    })
+      .then(function (res) {
+        return res
+          .json()
+          .catch(function () {
+            return null;
+          })
+          .then(function (data) {
+            if (res.ok && data && data.ok) {
+              markSent(rec.msgId, data);
+              if (data.truncated) showHint('已截断到 500 字');
+              return;
+            }
+            const code = data && data.code;
+            if (code === 4002) {
+              markFailed(rec.msgId);
+              lockInputBriefly('慢一点');
+            } else if (code === 4003) {
+              markFailed(rec.msgId);
+              showHint('当前为仅查看模式，无发言权限');
+            } else if (code === 4001) {
+              markFailed(rec.msgId);
+              showHint('内容为空或过长，未发送');
+            } else {
+              markFailed(rec.msgId);
+              showHint('发送失败，点击消息可重发');
+            }
+          });
+      })
+      .catch(function () {
+        markFailed(rec.msgId);
+        showHint('发送失败，点击消息可重发');
+      });
+  }
+
+  function sendMessage() {
+    if (state.readonly) return;
+    if (state.sendLocked) {
+      showHint('慢一点');
+      return;
+    }
+    if (state.onlineCount > MAX_ONLINE) {
+      showHint('当前人多，已暂停发送');
+      return;
+    }
+
+    const raw = dom.input.value;
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      showHint('不能发送空白消息，说点什么吧');
+      return;
+    }
+
+    const now = Date.now();
+    if (now - state.lastSendAt < RATE_LIMIT_MS) {
+      lockInputBriefly('慢一点');
+      return;
+    }
+
+    let text = trimmed;
+    let truncated = false;
+    const chars = Array.from(text);
+    if (chars.length > MAX_LEN) {
+      text = chars.slice(0, MAX_LEN).join('');
+      truncated = true;
+    }
+
+    state.lastSendAt = now;
+    dom.input.value = '';
+    autoGrow();
+    if (!state.stickyHintText) {
+      if (state.hintTimer) {
+        clearTimeout(state.hintTimer);
+        state.hintTimer = null;
+      }
+      dom.composerHint.textContent = '';
+      dom.composerHint.hidden = true;
+    }
+
+    const rec = addMessage({
+      msgId: randomId(),
+      userId: state.userId,
+      nick: state.nick,
+      avatar: state.avatar,
+      text: text,
+      ts: now,
+      ttl: DEFAULT_TTL,
+      status: 'pending',
+    });
+
+    if (truncated) showHint('已截断到 500 字');
+    deliver(rec);
+  }
+
+  function autoGrow() {
+    const el = dom.input;
+    try {
+      el.style.height = 'auto';
+      const next = Math.min(el.scrollHeight, 120);
+      el.style.height = Math.max(42, next) + 'px';
+    } catch (err) {
+      /* 忽略 */
+    }
+  }
+
+  /* ================================================================
+   * SSE 事件处理
+   * ================================================================ */
+
+  function handleServerMessage(msg) {
+    if (!msg || typeof msg.msgId !== 'string') return;
+    const existing = messages.get(msg.msgId);
+    if (existing) {
+      // 自己的乐观消息：用服务端权威 ts/ttl 校准倒计时，不重复渲染
+      existing.ts = typeof msg.ts === 'number' ? msg.ts : existing.ts;
+      existing.ttl = typeof msg.ttl === 'number' ? msg.ttl : existing.ttl;
+      existing.nick = msg.nick || existing.nick;
+      existing.text = typeof msg.text === 'string' ? msg.text : existing.text;
+      existing.status = 'sent';
+      if (existing.el) {
+        existing.el.classList.remove('pending', 'failed');
+        existing.el.removeAttribute('title');
+        if (existing.nickEl) existing.nickEl.textContent = existing.nick;
+        if (existing.textEl) existing.textEl.textContent = existing.text;
+        if (typeof msg.userId === 'string' && msg.userId === state.userId) {
+          existing.el.classList.add('mine');
+        }
+      }
+      updateCountdown(existing, Date.now());
+      return;
+    }
+    addMessage({
+      msgId: msg.msgId,
+      userId: msg.userId,
+      nick: msg.nick,
+      avatar: msg.avatar,
+      text: msg.text,
+      ts: msg.ts,
+      ttl: msg.ttl,
+      status: 'sent',
+    });
+  }
+
+  function handleExpire(data) {
+    if (!data || !Array.isArray(data.msgIds)) return;
+    for (let i = 0; i < data.msgIds.length; i += 1) {
+      dissolveMessage(String(data.msgIds[i]));
+    }
+  }
+
+  function handlePresence(count) {
+    if (typeof count !== 'number' || !isFinite(count)) return;
+    state.onlineCount = Math.max(0, Math.floor(count));
+    updatePresenceText();
+    refreshComposerState();
+  }
+
+  function handleNotice(data) {
+    if (!data || typeof data.text !== 'string') return;
+    addSystemNotice(data.text);
+  }
+
+  /* ================================================================
+   * 连接管理
+   * ================================================================ */
+
+  function connect() {
+    if (state.suppressReconnect) return;
+    if (state.es) {
+      const old = state.es;
+      state.es = null;
+      try {
+        old.close();
+      } catch (err) {
+        /* 忽略 */
+      }
+    }
+    setConnDot('connecting');
+
+    const url =
+      '/api/stream?userId=' +
+      encodeURIComponent(state.userId) +
+      '&nick=' +
+      encodeURIComponent(state.nick);
+
+    let es;
+    try {
+      es = new EventSource(url);
+    } catch (err) {
+      scheduleReconnect();
+      return;
+    }
+    state.es = es;
+
+    es.addEventListener('open', function () {
+      if (state.es !== es) return;
+      onStreamOpen();
+    });
+
+    es.addEventListener('message', function (ev) {
+      if (state.es !== es) return;
+      handleServerMessage(parseJson(ev.data));
+    });
+
+    es.addEventListener('expire', function (ev) {
+      if (state.es !== es) return;
+      handleExpire(parseJson(ev.data));
+    });
+
+    es.addEventListener('presence', function (ev) {
+      if (state.es !== es) return;
+      const data = parseJson(ev.data);
+      if (data) handlePresence(data.count);
+    });
+
+    es.addEventListener('notice', function (ev) {
+      if (state.es !== es) return;
+      handleNotice(parseJson(ev.data));
+    });
+
+    es.addEventListener('error', function () {
+      if (state.es !== es) return;
+      onStreamError(es);
+    });
+  }
+
+  function onStreamOpen() {
+    const wasReconnect = state.everConnected;
+    state.connected = true;
+    state.everConnected = true;
+    state.reconnectAttempt = 0;
+    setConnDot('live');
+    startHeartbeat();
+    if (wasReconnect) {
+      showBanner('已重连，之前的消息不会补回', BANNER_FLASH_MS, false, true);
+    } else {
+      hideBanner();
+    }
+  }
+
+  function onStreamError(es) {
+    try {
+      es.close();
+    } catch (err) {
+      /* 忽略 */
+    }
+    if (state.es === es) state.es = null;
+    state.connected = false;
+    stopHeartbeat();
+    setConnDot('offline');
+    if (state.suppressReconnect) return;
+    scheduleReconnect();
+  }
+
+  function scheduleReconnect() {
+    if (state.suppressReconnect) return;
+    state.reconnectAttempt += 1;
+    const attempt = state.reconnectAttempt;
+    const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * attempt);
+    setConnDot('offline');
+    showBanner('连接中断，正在重试（第 ' + attempt + ' 次）', 0, true, false);
+    if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = setTimeout(function () {
+      state.reconnectTimer = null;
+      if (!state.suppressReconnect) connect();
+    }, delay);
+  }
+
+  function retryNow() {
+    if (state.reconnectTimer) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
+    if (state.es) {
+      const old = state.es;
+      state.es = null;
+      try {
+        old.close();
+      } catch (err) {
+        /* 忽略 */
+      }
+    }
+    state.suppressReconnect = false;
+    state.reconnectAttempt = 0;
+    showBanner('已断开，重连中…', 0, false, false);
+    connect();
+  }
+
+  function disconnectStream() {
+    stopHeartbeat();
+    if (state.reconnectTimer) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
+    if (state.es) {
+      const old = state.es;
+      state.es = null;
+      try {
+        old.close();
+      } catch (err) {
+        /* 忽略 */
+      }
+    }
+    state.connected = false;
+  }
+
+  /* ================================================================
+   * 心跳
+   * ================================================================ */
+
+  function sendPong() {
+    if (!state.userId) return;
+    fetch('/api/pong', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: state.userId }),
+      cache: 'no-store',
+    }).catch(function () {
+      /* 心跳失败不影响主流程，由 SSE 断线检测兜底 */
+    });
+  }
+
+  function startHeartbeat() {
+    stopHeartbeat();
+    sendPong();
+    state.pongTimer = setInterval(sendPong, PONG_INTERVAL_MS);
+  }
+
+  function stopHeartbeat() {
+    if (state.pongTimer) {
+      clearInterval(state.pongTimer);
+      state.pongTimer = null;
+    }
+  }
+
+  /* ================================================================
+   * 隐私：页面隐藏 / 退出即清
+   * ================================================================ */
+
+  function onHidden() {
+    clearMessages();
+    if (state.hiddenTimer) clearTimeout(state.hiddenTimer);
+    state.hiddenTimer = setTimeout(function () {
+      state.hiddenTimer = null;
+      if (document.visibilityState !== 'hidden') return;
+      state.suppressReconnect = true;
+      disconnectStream();
+      clearMessages();
+      setConnDot('offline');
+    }, HIDDEN_DISCONNECT_MS);
+  }
+
+  function onVisible() {
+    if (state.hiddenTimer) {
+      clearTimeout(state.hiddenTimer);
+      state.hiddenTimer = null;
+    }
+    // 隐藏期间可能到达的消息也一并清掉（不保留任何不可见期间的记录展示）
+    clearMessages();
+    if (state.suppressReconnect) {
+      state.suppressReconnect = false;
+      state.reconnectAttempt = 0;
+      showBanner('已重新连接，之前的消息不会补回', BANNER_FLASH_MS, false, true);
+      connect();
+    }
+  }
+
+  function shutdown() {
+    state.suppressReconnect = true;
+    disconnectStream();
+    clearMessages();
+    if (state.tickTimer) {
+      clearInterval(state.tickTimer);
+      state.tickTimer = null;
+    }
+    if (state.hiddenTimer) {
+      clearTimeout(state.hiddenTimer);
+      state.hiddenTimer = null;
+    }
+    if (state.lockTimer) {
+      clearTimeout(state.lockTimer);
+      state.lockTimer = null;
+    }
+    try {
+      dom.input.value = '';
+    } catch (err) {
+      /* 忽略 */
+    }
+    state.nick = '';
+    state.avatar = '';
+    state.userId = '';
+  }
+
+  /* ================================================================
+   * 启动流程：无痕确认 → 临时昵称 → 进房
+   * ================================================================ */
+
+  function parseHash() {
+    let hash = '';
+    try {
+      hash = window.location.hash.replace(/^#/, '');
+    } catch (err) {
+      hash = '';
+    }
+    if (!hash) return;
+    hash.split('&').forEach(function (pair) {
+      const idx = pair.indexOf('=');
+      const key = idx >= 0 ? pair.slice(0, idx) : pair;
+      const value = idx >= 0 ? pair.slice(idx + 1) : '';
+      if (key === 'nick') {
+        let decoded = value;
+        try {
+          decoded = decodeURIComponent(value);
+        } catch (err) {
+          decoded = value;
+        }
+        state.presetNick = Array.from(decoded.trim()).slice(0, 12).join('');
+      } else if (key === 'role' && value === 'view') {
+        state.readonly = true;
+      }
+    });
+  }
+
+  function applyModeUi() {
+    dom.modeText.textContent = state.readonly ? '仅查看模式' : '无痕中';
+    dom.inputRow.hidden = state.readonly;
+  }
+
+  function askNickOrStart() {
+    if (!state.nick) {
+      dom.nickInput.value = state.presetNick || '';
+      dom.nickOverlay.hidden = false;
+      setTimeout(function () {
+        try {
+          dom.nickInput.focus();
+        } catch (err) {
+          /* 忽略 */
+        }
+      }, 60);
+      return;
+    }
+    startSession();
+  }
+
+  function confirmNick() {
+    let nick = dom.nickInput.value.trim();
+    if (!nick) nick = '匿名';
+    nick = Array.from(nick).slice(0, 12).join('');
+    state.nick = nick;
+    state.avatar = firstChar(nick);
+    dom.nickInput.value = '';
+    dom.nickOverlay.hidden = true;
+    startSession();
+  }
+
+  function startSession() {
+    if (state.started) return;
+    state.started = true;
+    state.userId = randomId();
+    applyModeUi();
+    updatePresenceText();
+    refreshComposerState();
+    if (!state.tickTimer) {
+      state.tickTimer = setInterval(tick, TICK_MS);
+    }
+    connect();
+  }
+
+  function onAckConfirm() {
+    markAcked();
+    dom.ackOverlay.hidden = true;
+    askNickOrStart();
+  }
+
+  /* ================================================================
+   * 初始化
+   * ================================================================ */
+
+  function initDom() {
+    dom.connDot = $('conn-dot');
+    dom.presenceText = $('presence-text');
+    dom.modeText = $('mode-text');
+    dom.banner = $('banner');
+    dom.bannerText = $('banner-text');
+    dom.bannerRetry = $('banner-retry');
+    dom.messageArea = $('message-area');
+    dom.emptyState = $('empty-state');
+    dom.messageList = $('message-list');
+    dom.composer = $('composer');
+    dom.inputRow = $('input-row');
+    dom.input = $('input');
+    dom.sendBtn = $('send-btn');
+    dom.composerHint = $('composer-hint');
+    dom.ackOverlay = $('ack-overlay');
+    dom.ackBtn = $('ack-btn');
+    dom.nickOverlay = $('nick-overlay');
+    dom.nickInput = $('nick-input');
+    dom.nickBtn = $('nick-btn');
+  }
+
+  function bindEvents() {
+    dom.ackBtn.addEventListener('click', onAckConfirm);
+    dom.nickBtn.addEventListener('click', confirmNick);
+
+    dom.nickInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        if (e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        confirmNick();
+      }
+    });
+
+    dom.sendBtn.addEventListener('click', sendMessage);
+
+    dom.input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        if (e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+
+    dom.input.addEventListener('input', function () {
+      autoGrow();
+    });
+
+    dom.bannerRetry.addEventListener('click', retryNow);
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') onHidden();
+      else onVisible();
+    });
+
+    window.addEventListener('pagehide', shutdown);
+    window.addEventListener('beforeunload', shutdown);
+
+    // 从 bfcache 恢复时强制重新加载，避免残留任何内存态
+    window.addEventListener('pageshow', function (e) {
+      if (e.persisted) {
+        try {
+          window.location.reload();
+        } catch (err) {
+          /* 忽略 */
+        }
+      }
+    });
+  }
+
+  function boot() {
+    initDom();
+    parseHash();
+    bindEvents();
+    applyModeUi();
+    updatePresenceText();
+    updateEmptyState();
+    refreshComposerState();
+
+    if (isAcked()) {
+      askNickOrStart();
+    } else {
+      dom.ackOverlay.hidden = false;
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();

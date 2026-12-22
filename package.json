@@ -1,0 +1,15 @@
+{
+  "name": "ephemeral-space",
+  "version": "0.1.0",
+  "private": true,
+  "description": "无痕空间 MVP（方案 C 降级）：本地轻量中继 + 纯内存临时消息流，零第三方依赖",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
