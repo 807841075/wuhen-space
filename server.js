@@ -15,6 +15,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const EMBEDDED_ASSETS = require('./embedded-assets');
 
 /* ------------------------------------------------------------------ */
 /* 配置                                                                 */
@@ -554,24 +555,51 @@ function resolveStaticPath(pathname) {
   return filePath;
 }
 
+function embeddedKey(pathname) {
+  let rel = '';
+  try {
+    rel = decodeURIComponent(pathname);
+  } catch (err) {
+    return null;
+  }
+  if (rel === '/' || rel === '') return '/index.html';
+  if (rel.indexOf('\0') !== -1) return null;
+  const normalized = path.posix.normalize(rel.replace(/\\/g, '/'));
+  if (!normalized.startsWith('/') || normalized.includes('..')) return null;
+  return normalized;
+}
+
+function sendStaticBody(req, res, filePath, data) {
+  const ext = path.extname(filePath).toLowerCase();
+  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+  const headers = Object.assign({}, COMMON_HEADERS, {
+    'Content-Type': contentType,
+    'Content-Length': data.length,
+  });
+  res.writeHead(200, headers);
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  res.end(data);
+}
+
+function serveEmbedded(req, res, pathname) {
+  const key = embeddedKey(pathname);
+  const text = key && Object.prototype.hasOwnProperty.call(EMBEDDED_ASSETS, key)
+    ? EMBEDDED_ASSETS[key]
+    : null;
+  if (typeof text !== 'string') return sendText(res, 404, '404 Not Found');
+  sendStaticBody(req, res, key, Buffer.from(text, 'utf8'));
+}
+
 function serveStatic(req, res, pathname) {
   const filePath = resolveStaticPath(pathname);
   if (!filePath) return sendText(res, 404, '404 Not Found');
 
   fs.readFile(filePath, (err, data) => {
-    if (err) return sendText(res, 404, '404 Not Found');
-    const ext = path.extname(filePath).toLowerCase();
-    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-    const headers = Object.assign({}, COMMON_HEADERS, {
-      'Content-Type': contentType,
-      'Content-Length': data.length,
-    });
-    res.writeHead(200, headers);
-    if (req.method === 'HEAD') {
-      res.end();
-      return;
-    }
-    res.end(data);
+    if (err) return serveEmbedded(req, res, pathname);
+    sendStaticBody(req, res, filePath, data);
   });
 }
 
@@ -579,7 +607,7 @@ function serveStatic(req, res, pathname) {
 /* HTTP 入口                                                            */
 /* ------------------------------------------------------------------ */
 
-const server = http.createServer((req, res) => {
+function handleRequest(req, res) {
   let url;
   try {
     url = new URL(req.url, 'http://localhost');
@@ -652,7 +680,9 @@ const server = http.createServer((req, res) => {
       }
     }
   }
-});
+}
+
+const server = http.createServer(handleRequest);
 
 /* ------------------------------------------------------------------ */
 /* 定时器与启动                                                         */
@@ -692,14 +722,18 @@ server.on('error', (err) => {
   }
 });
 
-server.listen(PORT, HOST, () => {
-  // PORT=0 时由系统分配端口，必须用 server.address().port 输出真实端口
-  const address = server.address();
-  const actualPort = address && typeof address === 'object' ? address.port : PORT;
-  // 仅启动提示一行，不含任何用户数据
-  // eslint-disable-next-line no-console
-  console.log(`[ephemeral-space] 无痕中继已启动 http://${HOST}:${actualPort} （纯内存，不落盘；重启即清空）`);
-});
+// 直接运行时才监听端口。被托管环境当作请求处理函数加载时，不能再 listen，
+// 否则打开首页会失败。
+if (require.main === module) {
+  server.listen(PORT, HOST, () => {
+    // PORT=0 时由系统分配端口，必须用 server.address().port 输出真实端口
+    const address = server.address();
+    const actualPort = address && typeof address === 'object' ? address.port : PORT;
+    // 仅启动提示一行，不含任何用户数据
+    // eslint-disable-next-line no-console
+    console.log(`[ephemeral-space] 无痕中继已启动 http://${HOST}:${actualPort} （纯内存，不落盘；重启即清空）`);
+  });
+}
 
 function shutdown() {
   try {
@@ -725,4 +759,6 @@ function shutdown() {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
-module.exports = { server };
+module.exports = handleRequest;
+module.exports.server = server;
+module.exports.handleRequest = handleRequest;

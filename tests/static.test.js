@@ -244,7 +244,7 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     assert.match(serverSrc, /fs\.readFile\(/, '静态托管应只读文件（fs.readFile）');
 
     const requires = [...serverSrc.matchAll(/require\(['"]([^'"]+)['"]\)/g)].map((m) => m[1]).sort();
-    assert.deepEqual(requires, ['crypto', 'fs', 'http', 'path'], '只允许使用 Node 内置模块');
+    assert.deepEqual(requires, ['./embedded-assets', 'crypto', 'fs', 'http', 'path'], '只允许使用 Node 内置模块和内嵌页面副本');
 
     const pkg = JSON.parse(read(path.join(ROOT, 'package.json')));
     assert.equal(pkg.dependencies, undefined, '不应有第三方依赖');
