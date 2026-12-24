@@ -31,14 +31,14 @@
   const EMPTY_KICKER_DISSOLVED = '这一轮已经散了';
 
   const AVATAR_COLORS = [
-    '#c9844a',
-    '#b56b4a',
-    '#8faf7a',
-    '#c4a06a',
-    '#a67c62',
-    '#7f9a86',
-    '#c27a6a',
-    '#9a8468',
+    '#6f675e',
+    '#7a6a5c',
+    '#5f6b5a',
+    '#6a6254',
+    '#5c5852',
+    '#6d5f58',
+    '#58625c',
+    '#74685c',
   ];
 
   // 常见、无攻击性的金庸小说人物名；均不超过 12 字。仅用于本次页面内存中的自动昵称。
@@ -675,8 +675,11 @@
     const el = dom.input;
     try {
       el.style.height = 'auto';
+      el.style.overflowY = 'hidden';
       const next = Math.min(el.scrollHeight, 120);
-      el.style.height = Math.max(46, next) + 'px';
+      el.style.height = Math.max(44, next) + 'px';
+      // 未到上限时不出现滚动条，避免右侧露出系统上下箭头
+      el.style.overflowY = el.scrollHeight > 120 ? 'auto' : 'hidden';
     } catch (err) {
       /* 忽略 */
     }
@@ -1314,6 +1317,7 @@
     updatePresenceText();
     updateEmptyState();
     refreshComposerState();
+    autoGrow();
 
     if (isAcked()) {
       assignNickAndStart();
