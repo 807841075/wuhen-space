@@ -71,8 +71,12 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     assert.ok(html.includes('发送'));
     assert.ok(html.includes('id="presence-text"'));
     assert.ok(html.includes('在线 0 人'));
+    assert.ok(html.includes('id="self-nick"'));
     assert.ok(html.includes('id="conn-dot"'));
     assert.ok(html.includes('id="mode-text"'));
+    assert.ok(html.includes('id="copy-link-btn"'));
+    assert.ok(html.includes('复制链接'));
+    assert.ok(html.includes('消息大约 60 秒后消散'));
     assert.ok(html.includes('id="message-list"'));
     assert.ok(html.includes('id="input-row"'));
     assert.ok(html.includes('id="banner"'));
@@ -412,9 +416,13 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     assert.match(appSrc, /function onAckConfirm\(\)[\s\S]{0,120}markAcked\(\);/, '点击「我已知悉」应写入确认标记');
     assert.match(
       appSrc,
-      /if \(isAcked\(\)\) \{\s*askNickOrStart\(\);\s*\} else \{\s*dom\.ackOverlay\.hidden = false;\s*\}/,
-      '已确认用户不再弹遮罩'
+      /if \(isAcked\(\)\) \{\s*assignNickAndStart\(\);\s*\} else \{\s*dom\.ackOverlay\.hidden = false;\s*\}/,
+      '已确认用户不再弹遮罩，直接分配昵称进房'
     );
+    assert.ok(!htmlSrc.includes('nick-overlay'), '页面不应再出现手输昵称遮罩');
+    assert.ok(!htmlSrc.includes('给自己起个临时昵称'), '页面不应再要求手输昵称');
+    assert.ok(!appSrc.includes('askNickOrStart'), '启动流程不应再走手输昵称');
+    assert.ok(!appSrc.includes('nick-overlay'), '前端不应再操作昵称遮罩');
 
     // 仅查看模式（TC-10 前端）
     assert.match(appSrc, /key === 'role' && value === 'view'/, '应识别 #role=view');
@@ -458,5 +466,27 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     assert.match(appSrc, /code === 4002/, '应处理 4002');
     assert.match(appSrc, /code === 4003/, '应处理 4003');
     assert.match(appSrc, /code === 4001/, '应处理 4001');
+  });
+
+  it('前端代码级：自动昵称来自金庸词表；#nick= 直达；不回写 hash；长度 12 字', () => {
+    const pool = ['郭靖', '黄蓉', '令狐冲', '小龙女', '杨过', '张无忌', '赵敏', '周芷若', '乔峰', '段誉', '虚竹', '王语嫣', '韦小宝', '胡斐', '程灵素', '陈家洛', '袁承志', '狄云', '石破天', '阿朱'];
+    assert.match(appSrc, /const NICK_POOL = \[/);
+    assert.match(appSrc, /const MAX_NICK_LEN = 12;/);
+    for (const name of pool) {
+      assert.ok(appSrc.includes("'" + name + "'"), `词表应包含 ${name}`);
+      assert.ok(Array.from(name).length <= 12, `${name} 不应超过 12 字`);
+    }
+    assert.match(appSrc, /function pickAutoNick\(/);
+    assert.match(appSrc, /NICK_POOL\[idx\]/);
+    assert.match(appSrc, /function assignNick\(/);
+    assert.match(appSrc, /state\.presetNick = sanitizeNick\(decoded\)/);
+    assert.match(appSrc, /你是 ' \+ state\.nick/);
+    assert.match(appSrc, /function focusComposer\(/);
+    assert.match(appSrc, /dom\.input\.focus\(\)/);
+    assert.ok(!/location\.hash\s*=/.test(appSrc), '自动昵称不得回写到 URL hash');
+    assert.ok(!/history\.(replaceState|pushState)/.test(appSrc), '不得用 History API 写入昵称');
+    assert.ok(htmlSrc.includes('把当前链接发给对方'));
+    assert.match(appSrc, /function copyRoomLink\(/);
+    assert.match(appSrc, /state\.onlineCount <= 1/);
   });
 });
