@@ -10,6 +10,7 @@
 
   const DEFAULT_TTL = 60;
   const MAX_LEN = 500;
+  const MAX_NICK_LEN = 12;
   const RATE_LIMIT_MS = 500;
   const RATE_LOCK_MS = 650;
   const MAX_ONLINE = 50;
@@ -34,6 +35,30 @@
     '#d05c5c',
   ];
 
+  // 常见、无攻击性的金庸小说人物名；均不超过 12 字。仅用于本次页面内存中的自动昵称。
+  const NICK_POOL = [
+    '郭靖',
+    '黄蓉',
+    '令狐冲',
+    '小龙女',
+    '杨过',
+    '张无忌',
+    '赵敏',
+    '周芷若',
+    '乔峰',
+    '段誉',
+    '虚竹',
+    '王语嫣',
+    '韦小宝',
+    '胡斐',
+    '程灵素',
+    '陈家洛',
+    '袁承志',
+    '狄云',
+    '石破天',
+    '阿朱',
+  ];
+
   /* ================================================================
    * 运行时状态（全部只在 JS 内存里，刷新即空）
    * ================================================================ */
@@ -44,6 +69,7 @@
     avatar: '',
     readonly: false,
     presetNick: '',
+    nickFromHash: false,
     onlineCount: 0,
     connected: false,
     everConnected: false,
@@ -98,6 +124,39 @@
   function firstChar(nick) {
     const chars = Array.from(String(nick || '').trim());
     return chars.length > 0 ? chars[0] : '匿';
+  }
+
+  function sanitizeNick(value) {
+    const cleaned = String(value || '')
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .trim();
+    return Array.from(cleaned).slice(0, MAX_NICK_LEN).join('');
+  }
+
+  function pickAutoNick() {
+    const max = NICK_POOL.length;
+    let idx = 0;
+    try {
+      if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+        const buf = new Uint32Array(1);
+        window.crypto.getRandomValues(buf);
+        idx = buf[0] % max;
+      } else {
+        idx = Math.floor(Math.random() * max);
+      }
+    } catch (err) {
+      idx = Math.floor(Math.random() * max);
+    }
+    return NICK_POOL[idx];
+  }
+
+  function currentRoomUrl() {
+    try {
+      const loc = window.location;
+      return String(loc.origin || '') + String(loc.pathname || '/') + String(loc.search || '') + String(loc.hash || '');
+    } catch (err) {
+      return '';
+    }
   }
 
   function colorForNick(nick) {
@@ -183,12 +242,31 @@
     dom.presenceText.textContent = '在线 ' + state.onlineCount + ' 人';
   }
 
+  function updateSelfNick() {
+    if (!dom.selfNick) return;
+    if (state.nick) {
+      dom.selfNick.textContent = '你是 ' + state.nick;
+      dom.selfNick.hidden = false;
+    } else {
+      dom.selfNick.textContent = '';
+      dom.selfNick.hidden = true;
+    }
+  }
+
+  function updateCopyLinkUi() {
+    if (!dom.copyLinkBtn) return;
+    const aloneOrEmpty = state.onlineCount <= 1;
+    const roomEmpty = !dom.emptyState.hidden;
+    dom.copyLinkBtn.hidden = !(aloneOrEmpty && roomEmpty);
+  }
+
   /* ================================================================
    * 消息渲染
    * ================================================================ */
 
   function updateEmptyState() {
     dom.emptyState.hidden = dom.messageList.children.length > 0;
+    updateCopyLinkUi();
   }
 
   function updateCountdown(rec, now) {
@@ -603,6 +681,7 @@
     state.onlineCount = Math.max(0, Math.floor(count));
     updatePresenceText();
     refreshComposerState();
+    updateCopyLinkUi();
   }
 
   function handleNotice(data) {
@@ -839,10 +918,12 @@
     state.nick = '';
     state.avatar = '';
     state.userId = '';
+    state.nickFromHash = false;
+    updateSelfNick();
   }
 
   /* ================================================================
-   * 启动流程：无痕确认 → 临时昵称 → 进房
+   * 启动流程：无痕确认 → 分配昵称 → 进房
    * ================================================================ */
 
   function parseHash() {
@@ -864,7 +945,7 @@
         } catch (err) {
           decoded = value;
         }
-        state.presetNick = Array.from(decoded.trim()).slice(0, 12).join('');
+        state.presetNick = sanitizeNick(decoded);
       } else if (key === 'role' && value === 'view') {
         state.readonly = true;
       }
@@ -876,31 +957,75 @@
     dom.inputRow.hidden = state.readonly;
   }
 
-  function askNickOrStart() {
-    if (!state.nick) {
-      dom.nickInput.value = state.presetNick || '';
-      dom.nickOverlay.hidden = false;
-      setTimeout(function () {
-        try {
-          dom.nickInput.focus();
-        } catch (err) {
-          /* 忽略 */
-        }
-      }, 60);
-      return;
+  function assignNick() {
+    if (state.nick) return;
+    const preset = sanitizeNick(state.presetNick);
+    if (preset) {
+      state.nick = preset;
+      state.nickFromHash = true;
+    } else {
+      state.nick = pickAutoNick();
+      state.nickFromHash = false;
     }
-    startSession();
+    state.avatar = firstChar(state.nick);
+    updateSelfNick();
   }
 
-  function confirmNick() {
-    let nick = dom.nickInput.value.trim();
-    if (!nick) nick = '匿名';
-    nick = Array.from(nick).slice(0, 12).join('');
-    state.nick = nick;
-    state.avatar = firstChar(nick);
-    dom.nickInput.value = '';
-    dom.nickOverlay.hidden = true;
+  function focusComposer() {
+    if (state.readonly) return;
+    setTimeout(function () {
+      try {
+        if (!dom.input.disabled) dom.input.focus();
+      } catch (err) {
+        /* 忽略 */
+      }
+    }, 60);
+  }
+
+  function assignNickAndStart() {
+    assignNick();
     startSession();
+    focusComposer();
+  }
+
+  function fallbackCopy(text) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+    } catch (err) {
+      /* 忽略 */
+    }
+    document.body.removeChild(ta);
+  }
+
+  function markCopied() {
+    if (!dom.copyLinkBtn) return;
+    const original = '复制链接';
+    dom.copyLinkBtn.textContent = '已复制';
+    setTimeout(function () {
+      if (dom.copyLinkBtn) dom.copyLinkBtn.textContent = original;
+    }, 1600);
+  }
+
+  function copyRoomLink() {
+    const url = currentRoomUrl();
+    if (!url) return;
+    const clipboard = window.navigator && window.navigator.clipboard;
+    if (clipboard && typeof clipboard.writeText === 'function') {
+      clipboard.writeText(url).then(markCopied).catch(function () {
+        fallbackCopy(url);
+        markCopied();
+      });
+      return;
+    }
+    fallbackCopy(url);
+    markCopied();
   }
 
   function startSession() {
@@ -908,8 +1033,10 @@
     state.started = true;
     state.userId = randomId();
     applyModeUi();
+    updateSelfNick();
     updatePresenceText();
     refreshComposerState();
+    updateCopyLinkUi();
     if (!state.tickTimer) {
       state.tickTimer = setInterval(tick, TICK_MS);
     }
@@ -919,7 +1046,7 @@
   function onAckConfirm() {
     markAcked();
     dom.ackOverlay.hidden = true;
-    askNickOrStart();
+    assignNickAndStart();
   }
 
   /* ================================================================
@@ -929,12 +1056,14 @@
   function initDom() {
     dom.connDot = $('conn-dot');
     dom.presenceText = $('presence-text');
+    dom.selfNick = $('self-nick');
     dom.modeText = $('mode-text');
     dom.banner = $('banner');
     dom.bannerText = $('banner-text');
     dom.bannerRetry = $('banner-retry');
     dom.messageArea = $('message-area');
     dom.emptyState = $('empty-state');
+    dom.copyLinkBtn = $('copy-link-btn');
     dom.messageList = $('message-list');
     dom.composer = $('composer');
     dom.inputRow = $('input-row');
@@ -943,22 +1072,13 @@
     dom.composerHint = $('composer-hint');
     dom.ackOverlay = $('ack-overlay');
     dom.ackBtn = $('ack-btn');
-    dom.nickOverlay = $('nick-overlay');
-    dom.nickInput = $('nick-input');
-    dom.nickBtn = $('nick-btn');
   }
 
   function bindEvents() {
     dom.ackBtn.addEventListener('click', onAckConfirm);
-    dom.nickBtn.addEventListener('click', confirmNick);
-
-    dom.nickInput.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') {
-        if (e.isComposing || e.keyCode === 229) return;
-        e.preventDefault();
-        confirmNick();
-      }
-    });
+    if (dom.copyLinkBtn) {
+      dom.copyLinkBtn.addEventListener('click', copyRoomLink);
+    }
 
     dom.sendBtn.addEventListener('click', sendMessage);
 
@@ -1006,7 +1126,7 @@
     refreshComposerState();
 
     if (isAcked()) {
-      askNickOrStart();
+      assignNickAndStart();
     } else {
       dom.ackOverlay.hidden = false;
     }

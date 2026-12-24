@@ -18,6 +18,9 @@
         <span id="conn-dot" class="conn-dot connecting" aria-hidden="true"></span>
         <span id="presence-text" class="presence-text">在线 0 人</span>
       </div>
+      <div class="topbar-center">
+        <span id="self-nick" class="self-nick" hidden></span>
+      </div>
       <div class="topbar-right">
         <span class="mode-indicator">
           <span id="mode-text">无痕中</span>
@@ -34,7 +37,10 @@
 
     <!-- 消息区（仅本轮，可滚动） -->
     <main id="message-area" class="message-area" aria-live="polite" aria-label="消息区">
-      <div id="empty-state" class="empty-state">还没有人说话，先打个招呼</div>
+      <div id="empty-state" class="empty-state">
+        <p id="empty-copy" class="empty-copy">还没有人说话。消息大约 60 秒后消散。把当前链接发给对方，就可以在这里见面。</p>
+        <button id="copy-link-btn" class="copy-link-btn" type="button">复制链接</button>
+      </div>
       <ul id="message-list" class="message-list"></ul>
     </main>
 
@@ -72,26 +78,6 @@
         <li><strong>不适用于留痕场景。</strong>工作留痕、监管留痕等需要长期保存的场景请勿使用。</li>
       </ul>
       <button id="ack-btn" class="primary-btn" type="button">我已知悉</button>
-    </div>
-  </div>
-
-  <!-- 临时昵称遮罩（仅存内存，刷新需重输） -->
-  <div id="nick-overlay" class="overlay" hidden>
-    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="nick-title">
-      <h1 id="nick-title" class="sheet-title">给自己起个临时昵称</h1>
-      <p class="sheet-sub">昵称只在本次页面内存中保存，刷新就要重输，不会写入任何存储。</p>
-      <input
-        id="nick-input"
-        class="text-input"
-        type="text"
-        maxlength="24"
-        placeholder="例如：夜航船"
-        autocomplete="off"
-        autocapitalize="off"
-        spellcheck="false"
-        aria-label="临时昵称"
-      />
-      <button id="nick-btn" class="primary-btn" type="button">进入空间</button>
     </div>
   </div>
 
