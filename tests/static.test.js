@@ -77,6 +77,11 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     assert.ok(html.includes('id="copy-link-btn"'));
     assert.ok(html.includes('复制链接'));
     assert.ok(html.includes('消息大约 60 秒后消散'));
+    assert.ok(html.includes('消息发出后约 60 秒消散'));
+    assert.ok(html.includes('这是临时房间，消息大约一分钟后消失，服务端不保留记录。'));
+    assert.ok(html.includes('id="ttl-hint"'));
+    assert.ok(html.includes('id="nick-panel"'));
+    assert.ok(html.includes('换一个'));
     assert.ok(html.includes('id="message-list"'));
     assert.ok(html.includes('id="input-row"'));
     assert.ok(html.includes('id="banner"'));
@@ -460,7 +465,8 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     assert.ok(appSrc.includes('已截断到 500 字'), '应有截断提示');
     assert.match(appSrc, /const MAX_LEN = 500;/);
     assert.match(appSrc, /const RATE_LIMIT_MS = 500;/, '前端限流窗口 0.5 秒');
-    assert.ok(appSrc.includes("'慢一点'"), '应有「慢一点」提示');
+    assert.ok(appSrc.includes("'发送太快，稍等半秒再发'"), '应有完整限流提示');
+    assert.ok(!appSrc.includes("'慢一点'"), '限流提示不应再只写「慢一点」');
     assert.match(appSrc, /const PONG_INTERVAL_MS = 25000;/, '心跳间隔 25 秒');
     assert.ok(appSrc.includes("'/api/pong'"), '应调用 /api/pong 心跳');
     assert.match(appSrc, /code === 4002/, '应处理 4002');
@@ -488,5 +494,9 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     assert.ok(htmlSrc.includes('把当前链接发给对方'));
     assert.match(appSrc, /function copyRoomLink\(/);
     assert.match(appSrc, /state\.onlineCount <= 1/);
+    assert.ok(appSrc.includes("'刚才的消息已消散，还可以继续说'"), '消散后空状态应改口');
+    assert.match(appSrc, /function applyNick\(/);
+    assert.match(appSrc, /function openNickPanel\(/);
+    assert.ok(appSrc.includes('称呼不能为空') || htmlSrc.includes('称呼不能为空'));
   });
 });

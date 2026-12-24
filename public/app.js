@@ -23,6 +23,10 @@
   const RECONNECT_MAX_MS = 5000;
   const HINT_MS = 2500;
   const BANNER_FLASH_MS = 4000;
+  const RATE_HINT = '发送太快，稍等半秒再发';
+  const EMPTY_INVITE =
+    '还没有人说话。消息大约 60 秒后消散。把当前链接发给对方，就可以在这里见面。';
+  const EMPTY_DISSOLVED = '刚才的消息已消散，还可以继续说';
 
   const AVATAR_COLORS = [
     '#5b8def',
@@ -81,6 +85,12 @@
     lastSendAt: 0,
     sendLocked: false,
     started: false,
+    /** 本轮是否出现过消息；消散后用于切换空状态文案 */
+    roundHadMessages: false,
+    /** invite：从未发言；dissolved：本轮消息已全部消散 */
+    emptyKind: 'invite',
+    /** 换称呼后的静默重连，不提示「不会补回」 */
+    silentReconnect: false,
     hintTimer: null,
     stickyHintText: '',
     bannerTimer: null,
@@ -253,6 +263,15 @@
     }
   }
 
+  function updateEmptyCopy() {
+    if (!dom.emptyCopy) return;
+    if (state.emptyKind === 'dissolved' && state.roundHadMessages) {
+      dom.emptyCopy.textContent = EMPTY_DISSOLVED;
+    } else {
+      dom.emptyCopy.textContent = EMPTY_INVITE;
+    }
+  }
+
   function updateCopyLinkUi() {
     if (!dom.copyLinkBtn) return;
     const aloneOrEmpty = state.onlineCount <= 1;
@@ -265,7 +284,12 @@
    * ================================================================ */
 
   function updateEmptyState() {
-    dom.emptyState.hidden = dom.messageList.children.length > 0;
+    const empty = dom.messageList.children.length === 0;
+    if (empty && state.roundHadMessages) {
+      state.emptyKind = 'dissolved';
+    }
+    dom.emptyState.hidden = !empty;
+    if (empty) updateEmptyCopy();
     updateCopyLinkUi();
   }
 
@@ -357,6 +381,8 @@
 
     messages.set(rec.msgId, rec);
     dom.messageList.appendChild(li);
+    state.roundHadMessages = true;
+    state.emptyKind = 'invite';
     updateCountdown(rec, Date.now());
     updateEmptyState();
     scrollToBottom();
@@ -416,6 +442,9 @@
     });
     transientTimers.clear();
     dom.messageList.innerHTML = '';
+    // 隐藏即清仍走邀请空状态，不把切走清空说成「刚才已消散」
+    state.roundHadMessages = false;
+    state.emptyKind = 'invite';
     updateEmptyState();
   }
 
@@ -493,6 +522,21 @@
     }
   }
 
+  /** 限流未发出：撤掉乐观气泡，把草稿放回输入框。 */
+  function restoreUnsentDraft(rec) {
+    if (!rec) return;
+    messages.delete(rec.msgId);
+    if (rec.el && rec.el.parentNode) {
+      rec.el.parentNode.removeChild(rec.el);
+    }
+    rec.el = null;
+    if (!dom.input.value) {
+      dom.input.value = rec.text || '';
+      autoGrow();
+    }
+    updateEmptyState();
+  }
+
   function onMessageClick(msgId) {
     const rec = messages.get(msgId);
     if (!rec || rec.status !== 'failed') return;
@@ -541,8 +585,8 @@
             }
             const code = data && data.code;
             if (code === 4002) {
-              markFailed(rec.msgId);
-              lockInputBriefly('慢一点');
+              restoreUnsentDraft(rec);
+              lockInputBriefly(RATE_HINT);
             } else if (code === 4003) {
               markFailed(rec.msgId);
               showHint('当前为仅查看模式，无发言权限');
@@ -564,7 +608,7 @@
   function sendMessage() {
     if (state.readonly) return;
     if (state.sendLocked) {
-      showHint('慢一点');
+      showHint(RATE_HINT);
       return;
     }
     if (state.onlineCount > MAX_ONLINE) {
@@ -581,7 +625,7 @@
 
     const now = Date.now();
     if (now - state.lastSendAt < RATE_LIMIT_MS) {
-      lockInputBriefly('慢一点');
+      lockInputBriefly(RATE_HINT);
       return;
     }
 
@@ -761,7 +805,12 @@
     setConnDot('live');
     startHeartbeat();
     if (wasReconnect) {
-      showBanner('已重连，之前的消息不会补回', BANNER_FLASH_MS, false, true);
+      if (state.silentReconnect) {
+        state.silentReconnect = false;
+        hideBanner();
+      } else {
+        showBanner('已重连，之前的消息不会补回', BANNER_FLASH_MS, false, true);
+      }
     } else {
       hideBanner();
     }
@@ -919,6 +968,9 @@
     state.avatar = '';
     state.userId = '';
     state.nickFromHash = false;
+    state.roundHadMessages = false;
+    state.emptyKind = 'invite';
+    closeNickPanel();
     updateSelfNick();
   }
 
@@ -969,6 +1021,90 @@
     }
     state.avatar = firstChar(state.nick);
     updateSelfNick();
+  }
+
+  function pickDifferentAutoNick() {
+    let next = pickAutoNick();
+    if (NICK_POOL.length <= 1) return next;
+    let guard = 0;
+    while (next === state.nick && guard < 12) {
+      next = pickAutoNick();
+      guard += 1;
+    }
+    if (next === state.nick) {
+      const idx = NICK_POOL.indexOf(state.nick);
+      next = NICK_POOL[(idx + 1 + NICK_POOL.length) % NICK_POOL.length];
+    }
+    return next;
+  }
+
+  function reconnectForNick() {
+    if (!state.started || state.suppressReconnect) return;
+    state.silentReconnect = true;
+    connect();
+  }
+
+  function applyNick(raw) {
+    const nick = sanitizeNick(raw);
+    if (!nick) return false;
+    state.nick = nick;
+    state.avatar = firstChar(nick);
+    state.nickFromHash = false;
+    updateSelfNick();
+    reconnectForNick();
+    return true;
+  }
+
+  function setNickRenameError(show) {
+    if (!dom.nickRenameError) return;
+    dom.nickRenameError.hidden = !show;
+  }
+
+  function openNickPanel() {
+    if (!dom.nickPanel || !state.nick) return;
+    if (dom.nickRenameInput) dom.nickRenameInput.value = state.nick;
+    setNickRenameError(false);
+    dom.nickPanel.hidden = false;
+    setTimeout(function () {
+      try {
+        if (dom.nickRenameInput) {
+          dom.nickRenameInput.focus();
+          if (typeof dom.nickRenameInput.select === 'function') dom.nickRenameInput.select();
+        }
+      } catch (err) {
+        /* 忽略 */
+      }
+    }, 40);
+  }
+
+  function closeNickPanel() {
+    if (!dom.nickPanel) return;
+    dom.nickPanel.hidden = true;
+    setNickRenameError(false);
+    if (dom.nickRenameInput) dom.nickRenameInput.value = '';
+  }
+
+  function saveNickFromPanel() {
+    const raw = dom.nickRenameInput ? dom.nickRenameInput.value : '';
+    if (!sanitizeNick(raw)) {
+      setNickRenameError(true);
+      try {
+        if (dom.nickRenameInput) dom.nickRenameInput.focus();
+      } catch (err) {
+        /* 忽略 */
+      }
+      return;
+    }
+    applyNick(raw);
+    closeNickPanel();
+    focusComposer();
+  }
+
+  function rerollNickFromPanel() {
+    const next = pickDifferentAutoNick();
+    if (dom.nickRenameInput) dom.nickRenameInput.value = next;
+    setNickRenameError(false);
+    applyNick(next);
   }
 
   function focusComposer() {
@@ -1057,6 +1193,13 @@
     dom.connDot = $('conn-dot');
     dom.presenceText = $('presence-text');
     dom.selfNick = $('self-nick');
+    dom.emptyCopy = $('empty-copy');
+    dom.nickPanel = $('nick-panel');
+    dom.nickRenameInput = $('nick-rename-input');
+    dom.nickRenameError = $('nick-rename-error');
+    dom.nickRerollBtn = $('nick-reroll-btn');
+    dom.nickSaveBtn = $('nick-save-btn');
+    dom.nickCancelBtn = $('nick-cancel-btn');
     dom.modeText = $('mode-text');
     dom.banner = $('banner');
     dom.bannerText = $('banner-text');
@@ -1078,6 +1221,45 @@
     dom.ackBtn.addEventListener('click', onAckConfirm);
     if (dom.copyLinkBtn) {
       dom.copyLinkBtn.addEventListener('click', copyRoomLink);
+    }
+
+    if (dom.selfNick) {
+      dom.selfNick.addEventListener('click', openNickPanel);
+    }
+    if (dom.nickRerollBtn) {
+      dom.nickRerollBtn.addEventListener('click', rerollNickFromPanel);
+    }
+    if (dom.nickSaveBtn) {
+      dom.nickSaveBtn.addEventListener('click', saveNickFromPanel);
+    }
+    if (dom.nickCancelBtn) {
+      dom.nickCancelBtn.addEventListener('click', function () {
+        closeNickPanel();
+        focusComposer();
+      });
+    }
+    if (dom.nickRenameInput) {
+      dom.nickRenameInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          if (e.isComposing || e.keyCode === 229) return;
+          e.preventDefault();
+          saveNickFromPanel();
+        } else if (e.key === 'Escape') {
+          closeNickPanel();
+          focusComposer();
+        }
+      });
+      dom.nickRenameInput.addEventListener('input', function () {
+        if (sanitizeNick(dom.nickRenameInput.value)) setNickRenameError(false);
+      });
+    }
+    if (dom.nickPanel) {
+      dom.nickPanel.addEventListener('click', function (e) {
+        if (e.target === dom.nickPanel) {
+          closeNickPanel();
+          focusComposer();
+        }
+      });
     }
 
     dom.sendBtn.addEventListener('click', sendMessage);
