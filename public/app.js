@@ -27,16 +27,18 @@
   const EMPTY_INVITE =
     '还没有人说话。消息大约 60 秒后消散。把当前链接发给对方，就可以在这里见面。';
   const EMPTY_DISSOLVED = '刚才的消息已消散，还可以继续说';
+  const EMPTY_KICKER_INVITE = '房间还很安静';
+  const EMPTY_KICKER_DISSOLVED = '这一轮已经散了';
 
   const AVATAR_COLORS = [
-    '#5b8def',
-    '#7c5cff',
-    '#e0669a',
-    '#e08a4a',
-    '#3fae8f',
-    '#3aa6c9',
-    '#b06fd6',
-    '#d05c5c',
+    '#c9844a',
+    '#b56b4a',
+    '#8faf7a',
+    '#c4a06a',
+    '#a67c62',
+    '#7f9a86',
+    '#c27a6a',
+    '#9a8468',
   ];
 
   // 常见、无攻击性的金庸小说人物名；均不超过 12 字。仅用于本次页面内存中的自动昵称。
@@ -264,11 +266,12 @@
   }
 
   function updateEmptyCopy() {
-    if (!dom.emptyCopy) return;
-    if (state.emptyKind === 'dissolved' && state.roundHadMessages) {
-      dom.emptyCopy.textContent = EMPTY_DISSOLVED;
-    } else {
-      dom.emptyCopy.textContent = EMPTY_INVITE;
+    const dissolved = state.emptyKind === 'dissolved' && state.roundHadMessages;
+    if (dom.emptyCopy) {
+      dom.emptyCopy.textContent = dissolved ? EMPTY_DISSOLVED : EMPTY_INVITE;
+    }
+    if (dom.emptyKicker) {
+      dom.emptyKicker.textContent = dissolved ? EMPTY_KICKER_DISSOLVED : EMPTY_KICKER_INVITE;
     }
   }
 
@@ -300,6 +303,10 @@
     const ratio = Math.max(0, Math.min(1, remain / total));
     if (rec.barEl) rec.barEl.style.transform = 'scaleX(' + ratio.toFixed(3) + ')';
     if (rec.timeEl) rec.timeEl.textContent = Math.ceil(remain / 1000) + 's';
+    if (rec.el.style && typeof rec.el.style.setProperty === 'function') {
+      rec.el.style.setProperty('--life', ratio.toFixed(3));
+    }
+    rec.el.classList.toggle('settling', remain <= 20000 && remain > 10000);
     rec.el.classList.toggle('urgent', remain <= 10000);
   }
 
@@ -669,7 +676,7 @@
     try {
       el.style.height = 'auto';
       const next = Math.min(el.scrollHeight, 120);
-      el.style.height = Math.max(42, next) + 'px';
+      el.style.height = Math.max(46, next) + 'px';
     } catch (err) {
       /* 忽略 */
     }
@@ -1194,6 +1201,7 @@
     dom.presenceText = $('presence-text');
     dom.selfNick = $('self-nick');
     dom.emptyCopy = $('empty-copy');
+    dom.emptyKicker = $('empty-kicker');
     dom.nickPanel = $('nick-panel');
     dom.nickRenameInput = $('nick-rename-input');
     dom.nickRenameError = $('nick-rename-error');
