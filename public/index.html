@@ -19,7 +19,7 @@
         <span id="presence-text" class="presence-text">在线 0 人</span>
       </div>
       <div class="topbar-center">
-        <span id="self-nick" class="self-nick" hidden></span>
+        <button id="self-nick" class="self-nick" type="button" hidden aria-haspopup="dialog" aria-label="更换临时称呼"></button>
       </div>
       <div class="topbar-right">
         <span class="mode-indicator">
@@ -61,6 +61,7 @@
         <button id="send-btn" class="send-btn" type="button">发送</button>
       </div>
       <p id="composer-hint" class="composer-hint" role="status" aria-live="polite" hidden></p>
+      <p id="ttl-hint" class="ttl-hint">消息发出后约 60 秒消散</p>
       <p class="disclaimer">本空间不留记录，消息看完即消散。但请勿发送需要长期保存或涉及敏感隐私的内容。</p>
     </footer>
   </div>
@@ -69,15 +70,40 @@
   <div id="ack-overlay" class="overlay" hidden>
     <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="ack-title">
       <h1 id="ack-title" class="sheet-title">进入无痕空间之前</h1>
-      <p class="sheet-sub">这里不留记录，但「无痕」有边界，请先了解：</p>
+      <p class="sheet-sub">这是临时房间，消息大约一分钟后消失，服务端不保留记录。</p>
       <ul class="ack-list">
-        <li><strong>截图、录屏拦不住。</strong>对方仍可截屏或录屏把消息保存下来，本空间无法阻止。</li>
-        <li><strong>无痕 ≠ 不可截屏。</strong>无痕只代表服务端不落盘、不提供任何历史记录。</li>
-        <li><strong>网络元数据仍存在。</strong>传输层的 IP、时间等平台侧网络元数据不由本空间控制。</li>
-        <li><strong>中继重启即清空。</strong>消息只存在内存里，服务一重启就全部消失，无法恢复。</li>
-        <li><strong>不适用于留痕场景。</strong>工作留痕、监管留痕等需要长期保存的场景请勿使用。</li>
+        <li>截图、录屏拦不住</li>
+        <li>无痕 ≠ 不可截屏</li>
+        <li>网络元数据仍存在</li>
+        <li>中继重启即清空</li>
+        <li>不适用于留痕场景</li>
       </ul>
       <button id="ack-btn" class="primary-btn" type="button">我已知悉</button>
+    </div>
+  </div>
+
+  <!-- 会话内更换临时称呼（仅内存） -->
+  <div id="nick-panel" class="overlay" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="nick-panel-title">
+      <h1 id="nick-panel-title" class="sheet-title">换一个临时称呼</h1>
+      <p class="sheet-sub">只改这一次停留。已发出的消息仍显示原来的名字，刷新后会重新分配。</p>
+      <input
+        id="nick-rename-input"
+        class="text-input"
+        type="text"
+        maxlength="12"
+        placeholder="输入临时称呼"
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        aria-label="临时称呼"
+      />
+      <p id="nick-rename-error" class="nick-rename-error" hidden>称呼不能为空</p>
+      <div class="nick-panel-actions">
+        <button id="nick-reroll-btn" class="ghost-btn" type="button">换一个</button>
+        <button id="nick-save-btn" class="primary-btn nick-save-btn" type="button">用这个称呼</button>
+      </div>
+      <button id="nick-cancel-btn" class="ghost-btn nick-cancel-btn" type="button">取消</button>
     </div>
   </div>
 

@@ -167,6 +167,8 @@ function bootPage(options) {
   for (const id of ids) elements[id] = createEl('div', id);
 
   elements['ack-overlay'].hidden = true;
+  elements['nick-panel'].hidden = true;
+  elements['nick-rename-error'].hidden = true;
   elements['self-nick'].hidden = true;
   elements['empty-state'].hidden = false;
   elements['copy-link-btn'].hidden = false;
@@ -220,6 +222,10 @@ function bootPage(options) {
     if (String(url).includes('/api/send')) {
       const payload = JSON.parse(init.body);
       sent.push(payload);
+      if (typeof opts.onSend === 'function') {
+        const custom = opts.onSend(payload, sent.length);
+        if (custom) return custom;
+      }
       return {
         ok: true,
         json: async () => ({ ok: true, ts: Date.now(), ttl: 60, truncated: false }),
@@ -306,6 +312,20 @@ function bootPage(options) {
       elements.input.value = text;
       elements['send-btn'].click();
       await delay(20);
+    },
+    emitExpire(msgId) {
+      const es = streams[streams.length - 1];
+      if (!es) return;
+      const list = es.listeners.expire || [];
+      list.forEach((fn) => fn({ data: JSON.stringify({ msgIds: [msgId] }) }));
+    },
+    hidePage() {
+      document.visibilityState = 'hidden';
+      (docListeners.visibilitychange || []).forEach((fn) => fn({}));
+    },
+    showPage() {
+      document.visibilityState = 'visible';
+      (docListeners.visibilitychange || []).forEach((fn) => fn({}));
     },
     unload() {
       (winListeners.pagehide || []).forEach((fn) => fn({}));
@@ -433,6 +453,164 @@ describe('前端进房：自动昵称 / #nick= / 刷新', () => {
       assert.equal(refreshed.location.hash, '');
     } finally {
       refreshed.unload();
+    }
+  });
+});
+
+describe('体验优化：消散空状态 / 限流 / 换称呼', () => {
+  it('确认遮罩先给正面说明，五条边界收短，按钮仍是我已知悉', () => {
+    assert.ok(htmlSrc.includes('这是临时房间，消息大约一分钟后消失，服务端不保留记录。'));
+    assert.ok(htmlSrc.includes('截图、录屏拦不住'));
+    assert.ok(htmlSrc.includes('无痕 ≠ 不可截屏'));
+    assert.ok(htmlSrc.includes('网络元数据仍存在'));
+    assert.ok(htmlSrc.includes('中继重启即清空'));
+    assert.ok(htmlSrc.includes('不适用于留痕场景'));
+    assert.ok(htmlSrc.includes('我已知悉'));
+    assert.ok(!htmlSrc.includes('对方仍可截屏或录屏把消息保存下来'));
+    assert.ok(htmlSrc.includes('消息发出后约 60 秒消散'));
+  });
+
+  it('从未发言时保持邀请文案和复制链接', async () => {
+    const page = bootPage({ acked: true, rand: 0 });
+    try {
+      await delay(80);
+      assert.equal(page.elements['empty-state'].hidden, false);
+      assert.equal(
+        page.elements['empty-copy'].textContent,
+        '还没有人说话。消息大约 60 秒后消散。把当前链接发给对方，就可以在这里见面。'
+      );
+      assert.equal(page.elements['copy-link-btn'].hidden, false);
+    } finally {
+      page.unload();
+    }
+  });
+
+  it('本轮消息全部消散后，空状态改为还可以继续说', async () => {
+    const page = bootPage({ acked: true, rand: 0 });
+    try {
+      await delay(80);
+      await page.typeAndSend('先说一句');
+      assert.ok(page.sent[0] && page.sent[0].msgId);
+      page.emitExpire(page.sent[0].msgId);
+      await delay(3200);
+      assert.equal(page.elements['message-list'].children.length, 0);
+      assert.equal(page.elements['empty-state'].hidden, false);
+      assert.equal(page.elements['empty-copy'].textContent, '刚才的消息已消散，还可以继续说');
+    } finally {
+      page.unload();
+    }
+  });
+
+  it('切走标签页立刻清空消息，空状态仍回到邀请文案', async () => {
+    const page = bootPage({ acked: true, rand: 0 });
+    try {
+      await delay(80);
+      await page.typeAndSend('切走前的一句');
+      assert.ok(page.elements['message-list'].children.length > 0);
+      page.hidePage();
+      assert.equal(page.elements['message-list'].children.length, 0);
+      assert.equal(
+        page.elements['empty-copy'].textContent,
+        '还没有人说话。消息大约 60 秒后消散。把当前链接发给对方，就可以在这里见面。'
+      );
+      page.showPage();
+    } finally {
+      page.unload();
+    }
+  });
+
+  it('连发被限流时提示稍等半秒，未发出的草稿留在输入框', async () => {
+    const page = bootPage({ acked: true, rand: 0 });
+    try {
+      await delay(80);
+      await page.typeAndSend('第一条');
+      page.elements.input.value = '第二条草稿';
+      page.elements['send-btn'].click();
+      await delay(20);
+      assert.equal(page.sent.length, 1, '限流时第二条不应发出');
+      assert.equal(page.elements.input.value, '第二条草稿');
+      assert.equal(page.elements['composer-hint'].hidden, false);
+      assert.equal(page.elements['composer-hint'].textContent, '发送太快，稍等半秒再发');
+    } finally {
+      page.unload();
+    }
+  });
+
+  it('服务端 4002 时草稿回到输入框，提示同样完整', async () => {
+    const page = bootPage({
+      acked: true,
+      rand: 0,
+      onSend(payload, count) {
+        if (count === 1) return null;
+        return {
+          ok: true,
+          json: async () => ({ ok: false, code: 4002, message: '发送太快了，慢一点' }),
+        };
+      },
+    });
+    try {
+      await delay(80);
+      await page.typeAndSend('先发出去');
+      await delay(520);
+      await page.typeAndSend('被服务端限流的草稿');
+      assert.equal(page.elements.input.value, '被服务端限流的草稿');
+      assert.equal(page.elements['composer-hint'].textContent, '发送太快，稍等半秒再发');
+    } finally {
+      page.unload();
+    }
+  });
+
+  it('点顶栏可换一个金庸名字，或保存临时称呼；空名字不能保存；只改内存', async () => {
+    const page = bootPage({ acked: true, rand: 0 });
+    try {
+      await delay(80);
+      assert.equal(page.elements['self-nick'].textContent, '你是 郭靖');
+      page.elements['self-nick'].click();
+      assert.equal(page.elements['nick-panel'].hidden, false);
+      assert.equal(page.elements['nick-rename-input'].value, '郭靖');
+
+      page.elements['nick-rename-input'].value = '   ';
+      page.elements['nick-save-btn'].click();
+      assert.equal(page.elements['nick-panel'].hidden, false);
+      assert.equal(page.elements['nick-rename-error'].hidden, false);
+      assert.equal(page.elements['self-nick'].textContent, '你是 郭靖');
+
+      page.elements['nick-reroll-btn'].click();
+      const afterReroll = page.elements['self-nick'].textContent.replace(/^你是 /, '');
+      assert.ok(NICK_POOL.includes(afterReroll), `换一个应仍来自词表，实际 ${afterReroll}`);
+      assert.notEqual(afterReroll, '郭靖');
+
+      page.elements['nick-rename-input'].value = '夜航船';
+      page.elements['nick-save-btn'].click();
+      assert.equal(page.elements['nick-panel'].hidden, true);
+      assert.equal(page.elements['self-nick'].textContent, '你是 夜航船');
+      assert.equal(page.location.hash, '');
+      assert.deepEqual(Object.keys(page.storage._data), ['ephemeral_ack_v1']);
+    } finally {
+      page.unload();
+    }
+  });
+
+  it('换称呼后，已发出且尚未消散的消息保持原昵称', async () => {
+    const page = bootPage({ acked: true, rand: 0 });
+    try {
+      await delay(80);
+      await page.typeAndSend('旧名字发出的话');
+      const bubble = page.elements['message-list'].children[0];
+      const nickEl = bubble.children[1].children[0].children[0];
+      assert.equal(nickEl.textContent, '郭靖');
+
+      page.elements['self-nick'].click();
+      page.elements['nick-rename-input'].value = '黄蓉';
+      page.elements['nick-save-btn'].click();
+      assert.equal(page.elements['self-nick'].textContent, '你是 黄蓉');
+      assert.equal(nickEl.textContent, '郭靖');
+
+      await delay(520);
+      await page.typeAndSend('新名字发出的话');
+      assert.equal(page.sent[1].nick, '黄蓉');
+    } finally {
+      page.unload();
     }
   });
 });
