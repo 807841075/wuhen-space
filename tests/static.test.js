@@ -372,6 +372,33 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     assert.match(appSrc, /overflowY = el\.scrollHeight > 120 \? 'auto' : 'hidden'/, '未写满时输入框保持隐藏滚动');
   });
 
+  it('输入框焦点态保持浅色纸面，不变成黑色块，右侧仍无上下箭头', () => {
+    assert.match(cssSrc, /\.input:focus(?:-visible)?\s*,\s*\.input:focus-visible\s*\{[^}]*outline:\s*none/s, '消息输入框焦点不应再画黑色描边');
+    assert.doesNotMatch(
+      cssSrc,
+      /(?:^|,)\s*\.input:focus-visible\s*(?:,|\{)[^}]*outline:\s*2px solid var\(--ink\)/s,
+      '消息输入框不应再套用墨色焦点描边'
+    );
+    assert.match(
+      cssSrc,
+      /\.input-row:focus-within\s*\{[^}]*background:\s*var\(--paper\)/s,
+      '输入条获得焦点时应保持浅色纸面'
+    );
+    assert.match(
+      cssSrc,
+      /\.input-row:focus-within\s*\{[^}]*inset 0 0 0 1px rgba\(81,\s*75,\s*68,\s*0\.28\)/s,
+      '焦点态应用克制的浅色内描边'
+    );
+    assert.doesNotMatch(
+      cssSrc,
+      /\.input-row:focus-within\s*\{[^}]*background:\s*(?:#000|#1c1916|#1e2b25|var\(--ink\)|var\(--action\)|black)/s,
+      '焦点态不应把输入条填成黑色'
+    );
+    assert.match(cssSrc, /::-webkit-inner-spin-button/, '焦点改动后仍应隐藏数字输入上下箭头');
+    assert.match(cssSrc, /::-webkit-outer-spin-button/, '焦点改动后仍应隐藏数字输入外侧箭头');
+    assert.match(cssSrc, /\.input::-webkit-scrollbar-button/, '焦点改动后仍应隐藏输入框滚动条上下箭头');
+  });
+
   it('前端代码级：Enter 发送 / Shift+Enter 换行 / 中文输入法合成态不误发', () => {
     assert.match(appSrc, /e\.key === 'Enter' && !e\.shiftKey/, '应只在非 Shift+Enter 时发送');
     assert.match(appSrc, /e\.isComposing \|\| e\.keyCode === 229/, '应兼容中文输入法合成态');
