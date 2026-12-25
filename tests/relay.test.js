@@ -335,6 +335,70 @@ describe('中继接口与实时行为', () => {
     }
   });
 
+  it('切走只减人数，不提示离开；真正离开才提示离开了空间', async () => {
+    await waitPresence(port, 0);
+    const watcherId = uniqueId('away-w');
+    const guestId = uniqueId('away-g');
+    const watcher = new SseClient(port, { userId: watcherId, nick: '旁观' });
+    const guest = new SseClient(port, { userId: guestId, nick: '过客' });
+    try {
+      await Promise.all([watcher.connected, guest.connected]);
+      await waitPresence(port, 2);
+
+      const away = await request(port, {
+        method: 'POST',
+        path: '/api/pong',
+        body: { userId: guestId, away: true },
+      });
+      assert.equal(away.json.ok, true);
+      guest.close();
+      await waitPresence(port, 1);
+      await delay(900);
+      const leaveAfterAway = watcher.events.filter(
+        (e) =>
+          e.event === 'notice' &&
+          e.data &&
+          e.data.kind === 'leave' &&
+          String(e.data.text).includes('过客')
+      );
+      assert.equal(leaveAfterAway.length, 0, '切走不应提示离开了空间');
+
+      const back = new SseClient(port, { userId: guestId, nick: '过客' });
+      try {
+        await back.connected;
+        await waitPresence(port, 2);
+        const joinAgain = watcher.events.filter(
+          (e) => e.event === 'notice' && e.data && e.data.kind === 'join' && String(e.data.text).includes('过客')
+        );
+        assert.equal(joinAgain.length, 1, '切走再回来不应再次提示进入');
+
+        const left = await request(port, {
+          method: 'POST',
+          path: '/api/pong',
+          body: { userId: guestId, leave: true },
+        });
+        assert.equal(left.json.ok, true);
+        back.close();
+        await waitPresence(port, 1);
+        const leaveEv = await watcher.waitFor(
+          (e) =>
+            e.event === 'notice' &&
+            e.data &&
+            e.data.kind === 'leave' &&
+            String(e.data.text).includes('过客'),
+          1500,
+          '真正离开后提示离开了空间'
+        );
+        assert.match(String(leaveEv.data.text), /离开了空间/);
+      } finally {
+        back.close();
+      }
+    } finally {
+      watcher.close();
+      guest.close();
+    }
+  });
+
   it('/api/pong 正常；错误方法 → 405；未知 API → JSON 404（4040）', async () => {
     const pong = await request(port, { method: 'POST', path: '/api/pong', body: { userId: uniqueId('pong') } });
     assert.equal(pong.status, 200);

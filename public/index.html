@@ -5,52 +5,54 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="referrer" content="no-referrer" />
   <meta name="robots" content="noindex, nofollow" />
-  <meta name="theme-color" content="#2a2521" />
+  <meta name="theme-color" content="#f4efe6" />
   <title>无痕空间</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
   <div id="app">
-    <!-- 顶栏：自己的临时名字、在线人数、无痕状态 -->
     <header id="topbar" class="topbar">
-      <div class="topbar-identity">
-        <p class="room-name">无痕空间</p>
-        <button id="self-nick" class="self-nick" type="button" hidden aria-haspopup="dialog" aria-label="更换临时称呼"></button>
+      <div class="topbar-main">
+        <div class="topbar-identity">
+          <p class="room-name">无痕空间</p>
+          <button id="self-nick" class="self-nick" type="button" hidden aria-haspopup="dialog" aria-label="更换临时称呼"></button>
+        </div>
+        <div class="topbar-status">
+          <div class="topbar-left">
+            <span id="conn-dot" class="conn-dot connecting" aria-hidden="true"></span>
+            <span id="presence-text" class="presence-text">在线 0 人</span>
+          </div>
+          <div class="topbar-right">
+            <span class="mode-indicator">
+              <span class="mode-dot" aria-hidden="true"></span>
+              <span id="mode-text">无痕中</span>
+            </span>
+          </div>
+        </div>
       </div>
-      <div class="topbar-status">
-        <div class="topbar-left">
-          <span id="conn-dot" class="conn-dot connecting" aria-hidden="true"></span>
-          <span id="presence-text" class="presence-text">在线 0 人</span>
-        </div>
-        <div class="topbar-right">
-          <span class="mode-indicator">
-            <span class="mode-dot" aria-hidden="true"></span>
-            <span id="mode-text">无痕中</span>
-          </span>
-        </div>
+      <div class="room-address">
+        <span class="room-address-label">房间地址</span>
+        <code id="room-url" class="room-url"></code>
+        <button id="copy-link-btn" class="copy-link-btn" type="button">复制</button>
       </div>
     </header>
 
-    <!-- 连接状态横幅 -->
     <div id="banner" class="banner" role="status" aria-live="polite" hidden>
       <span id="banner-text"></span>
       <button id="banner-retry" class="banner-btn" type="button" hidden>立即重试</button>
     </div>
 
-    <!-- 消息区（仅本轮，可滚动） -->
     <main id="message-area" class="message-area" aria-live="polite" aria-label="消息区">
       <div id="empty-state" class="empty-state">
         <div class="empty-panel">
           <p id="empty-kicker" class="empty-kicker">房间还很安静</p>
-          <p id="empty-copy" class="empty-copy">还没有人说话。消息大约 60 秒后消散。把当前链接发给对方，就可以在这里见面。</p>
-          <button id="copy-link-btn" class="copy-link-btn" type="button">复制链接</button>
+          <p id="empty-copy" class="empty-copy">还没有人说话。消息大约 60 秒后消散。把顶栏的房间地址发给对方，就可以在这里见面。</p>
         </div>
       </div>
       <ul id="message-list" class="message-list"></ul>
     </main>
 
-    <!-- 底部输入区：输入与发送同一组控件 -->
     <footer id="composer" class="composer">
       <div id="input-row" class="input-row">
         <textarea
@@ -68,31 +70,10 @@
       </div>
       <p id="composer-hint" class="composer-hint" role="status" aria-live="polite" hidden></p>
       <p id="ttl-hint" class="ttl-hint">消息发出后约 60 秒消散</p>
-      <p class="disclaimer">本空间不留记录，消息看完即消散。但请勿发送需要长期保存或涉及敏感隐私的内容。</p>
+      <p class="disclaimer">本空间不留记录，消息看完即消散。截图、录屏拦不住。请勿发送需要长期保存或涉及敏感隐私的内容。</p>
     </footer>
   </div>
 
-  <!-- 首次进入：先说明能马上说话，再看边界 -->
-  <div id="ack-overlay" class="overlay" hidden>
-    <div class="sheet sheet-ack" role="dialog" aria-modal="true" aria-labelledby="ack-title">
-      <p class="sheet-kicker">临时房间</p>
-      <h1 id="ack-title" class="sheet-title">可以马上说话</h1>
-      <p class="sheet-sub">这是临时房间，消息大约一分钟后消失，服务端不保留记录。</p>
-      <div class="ack-bounds">
-        <p class="ack-bounds-title">进入前请看清这些边界</p>
-        <ul class="ack-list">
-          <li>截图、录屏拦不住</li>
-          <li>无痕 ≠ 不可截屏</li>
-          <li>网络元数据仍存在</li>
-          <li>中继重启即清空</li>
-          <li>不适用于留痕场景</li>
-        </ul>
-      </div>
-      <button id="ack-btn" class="primary-btn" type="button">我已知悉</button>
-    </div>
-  </div>
-
-  <!-- 会话内更换临时称呼（仅内存） -->
   <div id="nick-panel" class="overlay" hidden>
     <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="nick-panel-title">
       <p class="sheet-kicker">这一次停留</p>

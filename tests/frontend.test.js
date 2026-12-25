@@ -2,7 +2,7 @@
 
 /**
  * 前端启动与进房行为：用最小 DOM 桩加载 public/app.js。
- * 覆盖：不再出现手输昵称遮罩、自动昵称来自词表、#nick= 直达、刷新后消息为空且不手输。
+ * 覆盖：打开即进房、自动昵称来自词表、#nick= 直达、刷新后消息为空且不手输。
  */
 
 const { describe, it } = require('node:test');
@@ -166,13 +166,12 @@ function bootPage(options) {
   const elements = {};
   for (const id of ids) elements[id] = createEl('div', id);
 
-  elements['ack-overlay'].hidden = true;
   elements['nick-panel'].hidden = true;
   elements['nick-rename-error'].hidden = true;
   elements['self-nick'].hidden = true;
   elements['empty-state'].hidden = false;
   elements['copy-link-btn'].hidden = false;
-  elements['copy-link-btn'].textContent = '复制链接';
+  elements['copy-link-btn'].textContent = '复制';
   elements['input-row'].hidden = false;
   elements['banner'].hidden = true;
   elements['banner-retry'].hidden = true;
@@ -180,12 +179,12 @@ function bootPage(options) {
   elements['presence-text'].textContent = '在线 0 人';
   elements['mode-text'].textContent = '无痕中';
   elements['empty-copy'].textContent =
-    '还没有人说话。消息大约 60 秒后消散。把当前链接发给对方，就可以在这里见面。';
+    '还没有人说话。消息大约 60 秒后消散。把顶栏的房间地址发给对方，就可以在这里见面。';
 
   const body = createEl('body');
   const docListeners = {};
   const winListeners = {};
-  const storage = opts.storage || createStorage(opts.acked ? { ephemeral_ack_v1: '1' } : {});
+  const storage = opts.storage || createStorage();
   const location = {
     hash: opts.hash || '',
     origin: 'http://127.0.0.1:3000',
@@ -198,6 +197,7 @@ function bootPage(options) {
   const copied = [];
   const sent = [];
   const streams = [];
+  let presenceCount = typeof opts.presenceCount === 'number' ? opts.presenceCount : 1;
 
   function EventSource(url) {
     this.url = url;
@@ -214,7 +214,7 @@ function bootPage(options) {
       const open = this.listeners.open || [];
       open.forEach((fn) => fn({}));
       const presence = this.listeners.presence || [];
-      presence.forEach((fn) => fn({ data: JSON.stringify({ count: 1 }) }));
+      presence.forEach((fn) => fn({ data: JSON.stringify({ count: presenceCount }) }));
     }, 0);
   }
 
@@ -230,6 +230,9 @@ function bootPage(options) {
         ok: true,
         json: async () => ({ ok: true, ts: Date.now(), ttl: 60, truncated: false }),
       };
+    }
+    if (String(url).includes('/api/presence')) {
+      return { ok: true, json: async () => ({ count: presenceCount }) };
     }
     return { ok: true, json: async () => ({ ok: true }) };
   }
@@ -305,8 +308,8 @@ function bootPage(options) {
     copied,
     sent,
     streams,
-    clickAck() {
-      elements['ack-btn'].click();
+    setPresenceCount(count) {
+      presenceCount = count;
     },
     async typeAndSend(text) {
       elements.input.value = text;
@@ -318,6 +321,13 @@ function bootPage(options) {
       if (!es) return;
       const list = es.listeners.expire || [];
       list.forEach((fn) => fn({ data: JSON.stringify({ msgIds: [msgId] }) }));
+    },
+    emitPresence(count) {
+      presenceCount = count;
+      const es = streams[streams.length - 1];
+      if (!es) return;
+      const list = es.listeners.presence || [];
+      list.forEach((fn) => fn({ data: JSON.stringify({ count }) }));
     },
     hidePage() {
       document.visibilityState = 'hidden';
@@ -334,22 +344,21 @@ function bootPage(options) {
 }
 
 describe('前端进房：自动昵称 / #nick= / 刷新', () => {
-  it('页面不再包含手输昵称遮罩', () => {
+  it('页面不再包含手输昵称遮罩，也不再有进门确认', () => {
     assert.ok(!htmlSrc.includes('nick-overlay'));
     assert.ok(!htmlSrc.includes('nick-input'));
     assert.ok(!htmlSrc.includes('给自己起个临时昵称'));
+    assert.ok(!htmlSrc.includes('ack-overlay'));
+    assert.ok(!htmlSrc.includes('我已知悉'));
     assert.ok(!appSrc.includes('nick-overlay'));
+    assert.ok(!appSrc.includes('ephemeral_ack_v1'));
+    assert.ok(!appSrc.includes('localStorage'));
   });
 
-  it('首次确认后直接进房，自动昵称来自词表，顶栏显示「你是 …」，输入框获得焦点', async () => {
-    const page = bootPage({ acked: false, rand: 2 });
+  it('打开页面直接进房，自动昵称来自词表，顶栏显示「你是 …」，输入框获得焦点', async () => {
+    const page = bootPage({ rand: 2 });
     try {
-      assert.equal(page.elements['ack-overlay'].hidden, false);
-      assert.equal(page.elements['self-nick'].hidden, true);
-      page.clickAck();
       await delay(80);
-      assert.equal(page.storage.getItem('ephemeral_ack_v1'), '1');
-      assert.equal(page.elements['ack-overlay'].hidden, true);
       assert.equal(page.elements['self-nick'].hidden, false);
       const shown = page.elements['self-nick'].textContent;
       assert.match(shown, /^你是 /);
@@ -358,40 +367,27 @@ describe('前端进房：自动昵称 / #nick= / 刷新', () => {
       assert.equal(nick, '令狐冲');
       assert.equal(page.location.hash, '');
       assert.equal(page.elements.input.focused, true);
-      assert.equal(page.storage._data.nick, undefined);
-      assert.deepEqual(Object.keys(page.storage._data), ['ephemeral_ack_v1']);
-    } finally {
-      page.unload();
-    }
-  });
-
-  it('回访确认标记已在时不再手输，直接自动分配并进房', async () => {
-    const page = bootPage({ acked: true, rand: 0 });
-    try {
-      await delay(80);
-      assert.equal(page.elements['ack-overlay'].hidden, true);
-      assert.equal(page.elements['self-nick'].textContent, '你是 郭靖');
-      assert.equal(page.elements.input.focused, true);
+      assert.equal(page.elements['room-url'].textContent, 'http://127.0.0.1:3000/');
+      assert.deepEqual(Object.keys(page.storage._data), []);
     } finally {
       page.unload();
     }
   });
 
   it('有效 #nick= 优先于自动分配，清洗后直达进房，不改写 hash', async () => {
-    const page = bootPage({ acked: true, hash: '#nick=' + encodeURIComponent('旁听者'), rand: 0 });
+    const page = bootPage({ hash: '#nick=' + encodeURIComponent('旁听者'), rand: 0 });
     try {
       await delay(80);
       assert.equal(page.elements['self-nick'].textContent, '你是 旁听者');
       assert.equal(page.location.hash, '#nick=' + encodeURIComponent('旁听者'));
-      assert.equal(page.elements['ack-overlay'].hidden, true);
     } finally {
       page.unload();
     }
   });
 
   it('空的或无效的 #nick= 改为自动分配', async () => {
-    const empty = bootPage({ acked: true, hash: '#nick=', rand: 1 });
-    const invalid = bootPage({ acked: true, hash: '#nick=%20%20', rand: 1 });
+    const empty = bootPage({ hash: '#nick=', rand: 1 });
+    const invalid = bootPage({ hash: '#nick=%20%20', rand: 1 });
     try {
       await delay(80);
       assert.equal(empty.elements['self-nick'].textContent, '你是 黄蓉');
@@ -403,7 +399,7 @@ describe('前端进房：自动昵称 / #nick= / 刷新', () => {
   });
 
   it('#role=view 同样免手输，并进入仅查看', async () => {
-    const page = bootPage({ acked: true, hash: '#role=view', rand: 4 });
+    const page = bootPage({ hash: '#role=view', rand: 4 });
     try {
       await delay(80);
       assert.equal(page.elements['self-nick'].textContent, '你是 杨过');
@@ -415,7 +411,7 @@ describe('前端进房：自动昵称 / #nick= / 刷新', () => {
   });
 
   it('复制链接使用当前房间地址，不附带自动昵称', async () => {
-    const page = bootPage({ acked: true, rand: 0 });
+    const page = bootPage({ rand: 0 });
     try {
       await delay(80);
       page.elements['copy-link-btn'].click();
@@ -429,9 +425,24 @@ describe('前端进房：自动昵称 / #nick= / 刷新', () => {
     }
   });
 
-  it('刷新后消息为空且不再手输：新页面重新自动分配，本地仍只有确认标记', async () => {
-    const storage = createStorage({ ephemeral_ack_v1: '1' });
-    const first = bootPage({ acked: true, storage, rand: 0 });
+  it('人数变成 2 后，顶栏复制仍然可用', async () => {
+    const page = bootPage({ rand: 0 });
+    try {
+      await delay(80);
+      page.emitPresence(2);
+      assert.equal(page.elements['presence-text'].textContent, '在线 2 人');
+      assert.equal(page.elements['copy-link-btn'].hidden, false);
+      page.elements['copy-link-btn'].click();
+      await delay(20);
+      assert.equal(page.copied[0], 'http://127.0.0.1:3000/');
+    } finally {
+      page.unload();
+    }
+  });
+
+  it('刷新后消息为空且不再手输：新页面重新自动分配，本地不写任何存储', async () => {
+    const storage = createStorage();
+    const first = bootPage({ storage, rand: 0 });
     try {
       await delay(80);
       await first.typeAndSend('刷新前的一句话');
@@ -441,15 +452,13 @@ describe('前端进房：自动昵称 / #nick= / 刷新', () => {
       first.unload();
     }
 
-    const refreshed = bootPage({ acked: true, storage, rand: 5 });
+    const refreshed = bootPage({ storage, rand: 5 });
     try {
       await delay(80);
       assert.equal(refreshed.elements['message-list'].children.length, 0, '刷新后消息应为空');
       assert.equal(refreshed.elements['empty-state'].hidden, false);
-      assert.equal(refreshed.elements['ack-overlay'].hidden, true);
       assert.equal(refreshed.elements['self-nick'].textContent, '你是 张无忌');
-      assert.equal(storage.getItem('ephemeral_ack_v1'), '1');
-      assert.deepEqual(Object.keys(storage._data), ['ephemeral_ack_v1']);
+      assert.deepEqual(Object.keys(storage._data), []);
       assert.equal(refreshed.location.hash, '');
     } finally {
       refreshed.unload();
@@ -457,36 +466,25 @@ describe('前端进房：自动昵称 / #nick= / 刷新', () => {
   });
 });
 
-describe('体验优化：消散空状态 / 限流 / 换称呼', () => {
-  it('确认遮罩先给正面说明，五条边界收短，按钮仍是我已知悉', () => {
-    assert.ok(htmlSrc.includes('这是临时房间，消息大约一分钟后消失，服务端不保留记录。'));
-    assert.ok(htmlSrc.includes('截图、录屏拦不住'));
-    assert.ok(htmlSrc.includes('无痕 ≠ 不可截屏'));
-    assert.ok(htmlSrc.includes('网络元数据仍存在'));
-    assert.ok(htmlSrc.includes('中继重启即清空'));
-    assert.ok(htmlSrc.includes('不适用于留痕场景'));
-    assert.ok(htmlSrc.includes('我已知悉'));
-    assert.ok(!htmlSrc.includes('对方仍可截屏或录屏把消息保存下来'));
-    assert.ok(htmlSrc.includes('消息发出后约 60 秒消散'));
-  });
-
-  it('从未发言时保持邀请文案和复制链接', async () => {
-    const page = bootPage({ acked: true, rand: 0 });
+describe('体验优化：消散空状态 / 限流 / 换称呼 / 切走', () => {
+  it('从未发言时保持邀请文案，顶栏有房间地址和复制', async () => {
+    const page = bootPage({ rand: 0 });
     try {
       await delay(80);
       assert.equal(page.elements['empty-state'].hidden, false);
       assert.equal(
         page.elements['empty-copy'].textContent,
-        '还没有人说话。消息大约 60 秒后消散。把当前链接发给对方，就可以在这里见面。'
+        '还没有人说话。消息大约 60 秒后消散。把顶栏的房间地址发给对方，就可以在这里见面。'
       );
       assert.equal(page.elements['copy-link-btn'].hidden, false);
+      assert.equal(page.elements['room-url'].textContent, 'http://127.0.0.1:3000/');
     } finally {
       page.unload();
     }
   });
 
   it('本轮消息全部消散后，空状态改为还可以继续说', async () => {
-    const page = bootPage({ acked: true, rand: 0 });
+    const page = bootPage({ rand: 0 });
     try {
       await delay(80);
       await page.typeAndSend('先说一句');
@@ -501,26 +499,42 @@ describe('体验优化：消散空状态 / 限流 / 换称呼', () => {
     }
   });
 
-  it('切走标签页立刻清空消息，空状态仍回到邀请文案', async () => {
-    const page = bootPage({ acked: true, rand: 0 });
+  it('切走标签页不清空未消散消息，回来后仍在', async () => {
+    const page = bootPage({ rand: 0 });
     try {
       await delay(80);
       await page.typeAndSend('切走前的一句');
       assert.ok(page.elements['message-list'].children.length > 0);
       page.hidePage();
-      assert.equal(page.elements['message-list'].children.length, 0);
-      assert.equal(
-        page.elements['empty-copy'].textContent,
-        '还没有人说话。消息大约 60 秒后消散。把当前链接发给对方，就可以在这里见面。'
-      );
+      await delay(30);
+      assert.ok(page.elements['message-list'].children.length > 0, '切走后消息应仍在');
       page.showPage();
+      await delay(30);
+      assert.ok(page.elements['message-list'].children.length > 0, '回来后消息应仍在');
+      const bubble = page.elements['message-list'].children[0];
+      const textEl = bubble.children[1].children[1];
+      assert.equal(textEl.textContent, '切走前的一句');
+    } finally {
+      page.unload();
+    }
+  });
+
+  it('断线时人数不停留在旧数字', async () => {
+    const page = bootPage({ rand: 0, presenceCount: 2 });
+    try {
+      await delay(80);
+      assert.equal(page.elements['presence-text'].textContent, '在线 2 人');
+      page.setPresenceCount(1);
+      page.hidePage();
+      await delay(40);
+      assert.equal(page.elements['presence-text'].textContent, '在线 1 人');
     } finally {
       page.unload();
     }
   });
 
   it('连发被限流时提示稍等半秒，未发出的草稿留在输入框', async () => {
-    const page = bootPage({ acked: true, rand: 0 });
+    const page = bootPage({ rand: 0 });
     try {
       await delay(80);
       await page.typeAndSend('第一条');
@@ -538,7 +552,6 @@ describe('体验优化：消散空状态 / 限流 / 换称呼', () => {
 
   it('服务端 4002 时草稿回到输入框，提示同样完整', async () => {
     const page = bootPage({
-      acked: true,
       rand: 0,
       onSend(payload, count) {
         if (count === 1) return null;
@@ -561,7 +574,7 @@ describe('体验优化：消散空状态 / 限流 / 换称呼', () => {
   });
 
   it('点顶栏可换一个金庸名字，或保存临时称呼；空名字不能保存；只改内存', async () => {
-    const page = bootPage({ acked: true, rand: 0 });
+    const page = bootPage({ rand: 0 });
     try {
       await delay(80);
       assert.equal(page.elements['self-nick'].textContent, '你是 郭靖');
@@ -585,14 +598,14 @@ describe('体验优化：消散空状态 / 限流 / 换称呼', () => {
       assert.equal(page.elements['nick-panel'].hidden, true);
       assert.equal(page.elements['self-nick'].textContent, '你是 夜航船');
       assert.equal(page.location.hash, '');
-      assert.deepEqual(Object.keys(page.storage._data), ['ephemeral_ack_v1']);
+      assert.deepEqual(Object.keys(page.storage._data), []);
     } finally {
       page.unload();
     }
   });
 
   it('换称呼后，已发出且尚未消散的消息保持原昵称', async () => {
-    const page = bootPage({ acked: true, rand: 0 });
+    const page = bootPage({ rand: 0 });
     try {
       await delay(80);
       await page.typeAndSend('旧名字发出的话');

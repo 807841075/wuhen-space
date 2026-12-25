@@ -52,6 +52,7 @@ const RATE_LIMIT_MS = 500;
 const PRESENCE_TIMEOUT_MS = 60000;
 const SWEEP_INTERVAL_MS = 1000;
 const PING_INTERVAL_MS = 15000;
+const LEAVE_GRACE_MS = 700;
 const MAX_RING_SIZE = 200;
 const MAX_DEDUP_SIZE = 2000;
 const MAX_BODY_BYTES = 64 * 1024;
@@ -104,7 +105,7 @@ const COMMON_HEADERS = {
 /**
  * @typedef {Object} Room
  * @property {string} roomId
- * @property {Map<string, {nick: string, lastSeen: number, streamId: string}>} members
+ * @property {Map<string, {nick: string, lastSeen: number, streamId: string, away: boolean, leaveTimer: ReturnType<typeof setTimeout>|null}>} members
  * @property {Message[]} ring
  * @property {Map<string, {res: import('http').ServerResponse, userId: string, nick: string, streamId: string}>} streams
  * @property {Map<string, {ok: true, ts: number, ttl: number, truncated: boolean}>} dedup
@@ -257,16 +258,26 @@ function broadcastExcept(room, exceptStreamId, event, data) {
   }
 }
 
-/** 将成员摘除（心跳超时等）并通知其他人。 */
-function dropMember(room, userId) {
-  const member = room.members.get(userId);
-  if (!member) return;
-  room.members.delete(userId);
-  let client = null;
-  if (member.streamId) {
-    client = room.streams.get(member.streamId) || null;
-    room.streams.delete(member.streamId);
+function presentCount(room) {
+  let count = 0;
+  for (const member of room.members.values()) {
+    if (member && !member.away && member.streamId) count += 1;
   }
+  return count;
+}
+
+function clearLeaveTimer(member) {
+  if (member && member.leaveTimer) {
+    clearTimeout(member.leaveTimer);
+    member.leaveTimer = null;
+  }
+}
+
+function closeMemberStream(room, member) {
+  if (!member || !member.streamId) return;
+  const client = room.streams.get(member.streamId) || null;
+  room.streams.delete(member.streamId);
+  member.streamId = '';
   if (client) {
     try {
       client.res.end();
@@ -274,8 +285,30 @@ function dropMember(room, userId) {
       /* 忽略 */
     }
   }
-  broadcast(room, 'presence', { count: room.members.size });
-  broadcast(room, 'notice', { kind: 'leave', text: `${member.nick} 离开了空间` });
+}
+
+/** 切走页面：立刻减人数，但不提示离开。 */
+function markAway(room, userId) {
+  const member = room.members.get(userId);
+  if (!member) return;
+  clearLeaveTimer(member);
+  member.away = true;
+  member.lastSeen = Date.now();
+  closeMemberStream(room, member);
+  broadcast(room, 'presence', { count: presentCount(room) });
+}
+
+/** 将成员摘除（关闭、离开、心跳超时等）并通知其他人。 */
+function dropMember(room, userId, silent) {
+  const member = room.members.get(userId);
+  if (!member) return;
+  clearLeaveTimer(member);
+  room.members.delete(userId);
+  closeMemberStream(room, member);
+  broadcast(room, 'presence', { count: presentCount(room) });
+  if (!silent) {
+    broadcast(room, 'notice', { kind: 'leave', text: `${member.nick} 离开了空间` });
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -399,6 +432,8 @@ function handleStream(req, res, url) {
   const prevMember = room.members.get(userId);
   const isNewMember = !prevMember;
 
+  if (prevMember) clearLeaveTimer(prevMember);
+
   // 同一 userId 的旧连接先摘除，避免幽灵在线占用名额
   if (prevMember && prevMember.streamId) {
     const oldClient = room.streams.get(prevMember.streamId);
@@ -413,7 +448,7 @@ function handleStream(req, res, url) {
   }
 
   room.streams.set(streamId, client);
-  room.members.set(userId, { nick, lastSeen: Date.now(), streamId });
+  room.members.set(userId, { nick, lastSeen: Date.now(), streamId, away: false, leaveTimer: null });
 
   try {
     res.write('retry: 1500\n\n');
@@ -422,22 +457,28 @@ function handleStream(req, res, url) {
   }
 
   // 不回放任何历史消息：仅推送当前在线人数（含自己）与一次加入提示
-  broadcast(room, 'presence', { count: room.members.size });
+  broadcast(room, 'presence', { count: presentCount(room) });
   if (isNewMember) {
     broadcastExcept(room, streamId, 'notice', { kind: 'join', text: `${nick} 进入了空间` });
   }
 
   let closed = false;
-  /** 连接断开时清理成员、广播 presence/notice。 */
+  /** 连接断开时先减人数；若只是切走，稍后的 away 会取消离开提示。 */
   const onClose = () => {
     if (closed) return;
     closed = true;
     room.streams.delete(streamId);
     const member = room.members.get(userId);
     if (member && member.streamId === streamId) {
-      room.members.delete(userId);
-      broadcast(room, 'presence', { count: room.members.size });
-      broadcast(room, 'notice', { kind: 'leave', text: `${nick} 离开了空间` });
+      member.streamId = '';
+      broadcast(room, 'presence', { count: presentCount(room) });
+      if (member.away) return;
+      clearLeaveTimer(member);
+      member.leaveTimer = setTimeout(() => {
+        const current = room.members.get(userId);
+        if (!current || current.away || current.streamId) return;
+        dropMember(room, userId);
+      }, LEAVE_GRACE_MS);
     }
   };
 
@@ -469,8 +510,14 @@ async function handlePong(req, res) {
   const userId = typeof body.userId === 'string' ? body.userId.trim().slice(0, MAX_USERID_LEN) : '';
   const room = rooms.get(DEFAULT_ROOM);
   if (room && userId) {
-    const member = room.members.get(userId);
-    if (member) member.lastSeen = Date.now();
+    if (body.leave === true) {
+      dropMember(room, userId);
+    } else if (body.away === true) {
+      markAway(room, userId);
+    } else {
+      const member = room.members.get(userId);
+      if (member) member.lastSeen = Date.now();
+    }
   }
   return sendJson(res, 200, { ok: true });
 }
@@ -499,7 +546,7 @@ function sweep(now) {
     for (const userId of Array.from(room.members.keys())) {
       const member = room.members.get(userId);
       if (member && now - member.lastSeen > PRESENCE_TIMEOUT_MS) {
-        dropMember(room, userId);
+        dropMember(room, userId, member.away === true);
       }
     }
 
@@ -645,7 +692,7 @@ function handleRequest(req, res) {
           return sendJson(res, 405, { ok: false, code: 4001, message: '仅支持 GET' });
         }
         const room = rooms.get(DEFAULT_ROOM);
-        return sendJson(res, 200, { count: room ? room.members.size : 0 });
+        return sendJson(res, 200, { count: room ? presentCount(room) : 0 });
       }
 
       if (pathname === '/api/pong') {
