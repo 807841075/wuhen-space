@@ -94,10 +94,14 @@ textarea::-webkit-resizer {
 
 button:focus-visible,
 .self-nick:focus-visible,
-.text-input:focus-visible,
-.input:focus-visible {
+.text-input:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
+}
+
+.input:focus,
+.input:focus-visible {
+  outline: none;
 }
 
 #app {
@@ -551,8 +555,21 @@ button:focus-visible,
   box-shadow: 0 10px 28px rgba(48, 36, 24, 0.06);
 }
 
+.input-row:focus-within {
+  background: var(--paper);
+  box-shadow:
+    inset 0 0 0 1px rgba(81, 75, 68, 0.28),
+    0 12px 32px rgba(48, 36, 24, 0.1);
+}
+
 .input-row.is-ready {
   box-shadow: 0 12px 32px rgba(48, 36, 24, 0.1);
+}
+
+.input-row.is-ready:focus-within {
+  box-shadow:
+    inset 0 0 0 1px rgba(81, 75, 68, 0.28),
+    0 12px 32px rgba(48, 36, 24, 0.1);
 }
 
 .input {
