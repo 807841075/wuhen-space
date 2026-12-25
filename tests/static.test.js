@@ -75,11 +75,13 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     assert.ok(html.includes('id="conn-dot"'));
     assert.ok(html.includes('id="mode-text"'));
     assert.ok(html.includes('id="copy-link-btn"'));
-    assert.ok(html.includes('复制链接'));
+    assert.ok(html.includes('id="room-url"'));
+    assert.ok(html.includes('复制'));
     assert.ok(html.includes('消息大约 60 秒后消散'));
     assert.ok(html.includes('消息发出后约 60 秒消散'));
-    assert.ok(html.includes('这是临时房间，消息大约一分钟后消失，服务端不保留记录。'));
     assert.ok(html.includes('id="ttl-hint"'));
+    assert.ok(!html.includes('ack-overlay'));
+    assert.ok(!html.includes('我已知悉'));
     assert.ok(html.includes('id="nick-panel"'));
     assert.ok(html.includes('换一个'));
     assert.ok(html.includes('id="message-list"'));
@@ -89,9 +91,6 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     // 无痕声明文案（8.5 约束：截图/录屏拦不住、无痕≠不可截屏）
     assert.ok(html.includes('本空间不留记录，消息看完即消散'));
     assert.ok(html.includes('截图、录屏拦不住'));
-    assert.ok(html.includes('无痕 ≠ 不可截屏'));
-    assert.ok(html.includes('中继重启即清空'));
-    assert.ok(html.includes('不适用于留痕场景'));
     // 无登录页 / 引导页 / 房间列表
     const lower = html.toLowerCase();
     for (const bad of ['登录', '房间列表', 'room-list', 'type="password"', 'login', 'signin', 'signup']) {
@@ -174,7 +173,7 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
 
   /* ---------------- 2. TC-06 本地无存储 ---------------- */
 
-  it('TC-06 本地无存储（静态扫描）：唯一命中为 ephemeral_ack_v1 确认标记，不存消息/昵称', () => {
+  it('TC-06 本地无存储（静态扫描）：不写 localStorage / sessionStorage / Cookie，不存消息/昵称', () => {
     // index.html 不得出现任何存储 / 外发 API
     assert.ok(
       !/localStorage|sessionStorage|indexedDB|document\.cookie|serviceWorker|sendBeacon|XMLHttpRequest|new WebSocket/i.test(
@@ -183,29 +182,18 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
       'index.html 不应出现存储或外发 API'
     );
 
-    // app.js：剔除注释行与 ACK_KEY 相关行后不得再出现存储 API
     const lines = appSrc.split('\n');
     const isCommentLine = (l) => {
       const t = l.trim();
       return t.startsWith('//') || t.startsWith('*') || t.startsWith('/*');
     };
-    const remaining = lines
-      .filter((l) => !isCommentLine(l))
-      .filter((l) => !l.includes('ACK_KEY') && !l.includes('ephemeral_ack_v1'));
+    const remaining = lines.filter((l) => !isCommentLine(l));
     const hits = remaining.filter((l) =>
       /localStorage|sessionStorage|indexedDB|document\.cookie|serviceWorker/i.test(l)
     );
-    assert.deepEqual(hits, [], `除确认标记外不应使用本地存储，命中：\n${hits.join('\n')}`);
-
-    // 确认标记存在且只写布尔字符串 '1'
-    assert.ok(appSrc.includes("const ACK_KEY = 'ephemeral_ack_v1'"));
-    assert.match(appSrc, /localStorage\.getItem\(ACK_KEY\) === '1'/);
-    assert.match(appSrc, /localStorage\.setItem\(ACK_KEY, '1'\)/);
-
-    // 全文件仅有一处 setItem，且只写 ACK_KEY
-    const setItems = appSrc.match(/\.setItem\([^)]*\)/g) || [];
-    assert.equal(setItems.length, 1, '只应有唯一一次 setItem 写入确认标记');
-    assert.ok(setItems[0].includes('ACK_KEY'));
+    assert.deepEqual(hits, [], `不应使用本地存储，命中：\n${hits.join('\n')}`);
+    assert.ok(!appSrc.includes('ephemeral_ack_v1'), '去掉进门提示后不应再保留确认标记');
+    assert.equal((appSrc.match(/\.setItem\([^)]*\)/g) || []).length, 0, '不应再写入任何本地存储');
 
     // 不向外部回传数据
     assert.ok(!/https?:\/\//.test(appSrc), 'app.js 不应包含外部 URL');
@@ -411,7 +399,6 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     assert.ok(appSrc.includes('连接中断，正在重试（第 '), '应有自动重连横幅文案');
     assert.ok(appSrc.includes('已断开，重连中…'), '点击「立即重试」应显示「已断开，重连中…」');
     assert.ok(appSrc.includes('已重连，之前的消息不会补回'), '重连成功应提示不会补回历史');
-    assert.ok(appSrc.includes('已重新连接，之前的消息不会补回'), '隐藏超 30 秒重连后同样提示不补回');
     assert.match(appSrc, /new EventSource\(/, '应使用 EventSource 接入 SSE');
     assert.match(appSrc, /function scheduleReconnect/, '应有重连调度');
   });
@@ -427,15 +414,11 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     assert.match(cssSrc, /\.msg\.pending\s*\{/, 'CSS 应有发送中样式');
   });
 
-  it('前端代码级：无痕确认只弹一次（ephemeral_ack_v1）；仅查看模式隐藏输入框并带 readonly:true', () => {
-    assert.match(appSrc, /function isAcked\(\)/);
-    assert.match(appSrc, /function markAcked\(\)/);
-    assert.match(appSrc, /function onAckConfirm\(\)[\s\S]{0,120}markAcked\(\);/, '点击「我已知悉」应写入确认标记');
-    assert.match(
-      appSrc,
-      /if \(isAcked\(\)\) \{\s*assignNickAndStart\(\);\s*\} else \{\s*dom\.ackOverlay\.hidden = false;\s*\}/,
-      '已确认用户不再弹遮罩，直接分配昵称进房'
-    );
+  it('前端代码级：打开即进房，无进门确认；仅查看模式隐藏输入框并带 readonly:true', () => {
+    assert.ok(!htmlSrc.includes('ack-overlay'), '页面不应再有进门确认遮罩');
+    assert.ok(!htmlSrc.includes('我已知悉'), '页面不应再要求确认');
+    assert.ok(!appSrc.includes('ephemeral_ack_v1'), '不应再读写确认标记');
+    assert.match(appSrc, /assignNickAndStart\(\);/, '打开页面应直接分配昵称进房');
     assert.ok(!htmlSrc.includes('nick-overlay'), '页面不应再出现手输昵称遮罩');
     assert.ok(!htmlSrc.includes('给自己起个临时昵称'), '页面不应再要求手输昵称');
     assert.ok(!appSrc.includes('askNickOrStart'), '启动流程不应再走手输昵称');
@@ -450,15 +433,17 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     assert.ok(htmlSrc.includes('id="input-row"'), '输入区应有可隐藏的容器');
   });
 
-  it('前端代码级：隐藏即清 / 隐藏超 30 秒断开并清空 / 退出即清 / bfcache 恢复重载', () => {
-    assert.match(appSrc, /const HIDDEN_DISCONNECT_MS = 30000;/, '隐藏断开时长应为 30 秒');
+  it('前端代码级：切走立刻离席且保留未消散消息 / 退出即清 / bfcache 恢复重载', () => {
     assert.match(appSrc, /addEventListener\('visibilitychange'/, '应监听 visibilitychange');
     assert.match(
       appSrc,
-      /function onHidden\(\) \{\s*clearMessages\(\);[\s\S]{0,400}state\.suppressReconnect = true;\s*disconnectStream\(\);\s*clearMessages\(\);/,
-      'onHidden 应立即清空消息区，超时后断开连接并再次清空'
+      /function onHidden\(\) \{[\s\S]{0,280}state\.suppressReconnect = true;\s*disconnectStream\(\);/,
+      'onHidden 应立刻断开连接，使人数马上减少'
     );
-    assert.match(appSrc, /state\.hiddenTimer = setTimeout\([\s\S]{0,400}HIDDEN_DISCONNECT_MS\);/, '应设置 30 秒隐藏定时器');
+    assert.ok(!/function onHidden\(\) \{\s*clearMessages\(\);/.test(appSrc), '切走时不应立刻清空消息');
+    assert.match(appSrc, /function onVisible\(\) \{[\s\S]{0,240}connect\(\);/, '回到页面应重新接入');
+    assert.match(appSrc, /function markPresenceUnknown\(/, '断线时人数不得停在旧数字');
+    assert.match(appSrc, /在线 — 人/, '人数未知时应改口，不停在旧数字');
     assert.match(appSrc, /addEventListener\('pagehide', shutdown\)/, 'pagehide 应清理');
     assert.match(appSrc, /addEventListener\('beforeunload', shutdown\)/, 'beforeunload 应清理');
     assert.match(
@@ -503,9 +488,10 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     assert.match(appSrc, /dom\.input\.focus\(\)/);
     assert.ok(!/location\.hash\s*=/.test(appSrc), '自动昵称不得回写到 URL hash');
     assert.ok(!/history\.(replaceState|pushState)/.test(appSrc), '不得用 History API 写入昵称');
-    assert.ok(htmlSrc.includes('把当前链接发给对方'));
+    assert.ok(htmlSrc.includes('把顶栏的房间地址发给对方'));
     assert.match(appSrc, /function copyRoomLink\(/);
-    assert.match(appSrc, /state\.onlineCount <= 1/);
+    assert.ok(!appSrc.includes('state.onlineCount <= 1'), '复制按钮不应再因人数变成 2 而隐藏');
+    assert.match(appSrc, /id="room-url"|dom\.roomUrl/, '顶栏应固定显示房间地址');
     assert.ok(appSrc.includes("'刚才的消息已消散，还可以继续说'"), '消散后空状态应改口');
     assert.match(appSrc, /function applyNick\(/);
     assert.match(appSrc, /function openNickPanel\(/);

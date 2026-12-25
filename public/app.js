@@ -5,17 +5,14 @@
    * 常量
    * ================================================================ */
 
-  // 唯一允许写入 localStorage 的标记：无痕声明确认状态（布尔，不含任何消息/昵称）
-  const ACK_KEY = 'ephemeral_ack_v1';
-
   const DEFAULT_TTL = 60;
   const MAX_LEN = 500;
   const MAX_NICK_LEN = 12;
   const RATE_LIMIT_MS = 500;
   const RATE_LOCK_MS = 650;
   const MAX_ONLINE = 50;
-  const HIDDEN_DISCONNECT_MS = 30000;
   const PONG_INTERVAL_MS = 25000;
+  const PRESENCE_POLL_MS = 2000;
   const PLACEHOLDER_MS = 3000;
   const NOTICE_MS = 4000;
   const TICK_MS = 500;
@@ -25,7 +22,7 @@
   const BANNER_FLASH_MS = 4000;
   const RATE_HINT = '发送太快，稍等半秒再发';
   const EMPTY_INVITE =
-    '还没有人说话。消息大约 60 秒后消散。把当前链接发给对方，就可以在这里见面。';
+    '还没有人说话。消息大约 60 秒后消散。把顶栏的房间地址发给对方，就可以在这里见面。';
   const EMPTY_DISSOLVED = '刚才的消息已消散，还可以继续说';
   const EMPTY_KICKER_INVITE = '房间还很安静';
   const EMPTY_KICKER_DISSOLVED = '这一轮已经散了';
@@ -77,13 +74,16 @@
     presetNick: '',
     nickFromHash: false,
     onlineCount: 0,
+    /** 人数是否来自当前仍有效的连接或刚拉到的 presence */
+    presenceKnown: false,
     connected: false,
     everConnected: false,
     reconnectAttempt: 0,
     reconnectTimer: null,
     es: null,
-    /** 主动断开（隐藏超时 / 退出）后抑制自动重连 */
+    /** 主动断开（切走页面 / 退出）后抑制自动重连 */
     suppressReconnect: false,
+    pageVisible: true,
     lastSendAt: 0,
     sendLocked: false,
     started: false,
@@ -99,7 +99,7 @@
     pongTimer: null,
     tickTimer: null,
     lockTimer: null,
-    hiddenTimer: null,
+    presencePollTimer: null,
   };
 
   /** msgId -> 消息记录（含 DOM 引用），仅内存。 */
@@ -165,6 +165,7 @@
   function currentRoomUrl() {
     try {
       const loc = window.location;
+      // 只展示/复制当前房间地址。自动昵称从不写入 URL；有效 #nick= / #role=view 仍保留。
       return String(loc.origin || '') + String(loc.pathname || '/') + String(loc.search || '') + String(loc.hash || '');
     } catch (err) {
       return '';
@@ -178,22 +179,6 @@
       hash = (hash * 31 + chars[i].codePointAt(0)) % 1000003;
     }
     return AVATAR_COLORS[hash % AVATAR_COLORS.length];
-  }
-
-  function isAcked() {
-    try {
-      return window.localStorage.getItem(ACK_KEY) === '1';
-    } catch (err) {
-      return false;
-    }
-  }
-
-  function markAcked() {
-    try {
-      window.localStorage.setItem(ACK_KEY, '1');
-    } catch (err) {
-      /* 隐私模式或存储被禁用：忽略，仅本次会话内不再弹 */
-    }
   }
 
   /* ================================================================
@@ -251,7 +236,21 @@
   }
 
   function updatePresenceText() {
+    if (!dom.presenceText) return;
+    if (!state.presenceKnown) {
+      dom.presenceText.textContent = '在线 — 人';
+      return;
+    }
     dom.presenceText.textContent = '在线 ' + state.onlineCount + ' 人';
+  }
+
+  function updateRoomUrl() {
+    if (!dom.roomUrl) return;
+    const url = currentRoomUrl();
+    dom.roomUrl.textContent = url;
+    if (typeof dom.roomUrl.setAttribute === 'function') {
+      dom.roomUrl.setAttribute('title', url);
+    }
   }
 
   function updateSelfNick() {
@@ -277,9 +276,8 @@
 
   function updateCopyLinkUi() {
     if (!dom.copyLinkBtn) return;
-    const aloneOrEmpty = state.onlineCount <= 1;
-    const roomEmpty = !dom.emptyState.hidden;
-    dom.copyLinkBtn.hidden = !(aloneOrEmpty && roomEmpty);
+    // 顶栏复制始终可用，不因人数变成 2 而藏掉
+    dom.copyLinkBtn.hidden = false;
   }
 
   /* ================================================================
@@ -449,7 +447,7 @@
     });
     transientTimers.clear();
     dom.messageList.innerHTML = '';
-    // 隐藏即清仍走邀请空状态，不把切走清空说成「刚才已消散」
+    // 刷新/关闭才清空；切走再回来不走这里
     state.roundHadMessages = false;
     state.emptyKind = 'invite';
     updateEmptyState();
@@ -742,9 +740,44 @@
   function handlePresence(count) {
     if (typeof count !== 'number' || !isFinite(count)) return;
     state.onlineCount = Math.max(0, Math.floor(count));
+    state.presenceKnown = true;
     updatePresenceText();
     refreshComposerState();
     updateCopyLinkUi();
+  }
+
+  function markPresenceUnknown() {
+    state.presenceKnown = false;
+    updatePresenceText();
+  }
+
+  function refreshPresenceFromServer() {
+    return fetch('/api/presence', { cache: 'no-store' })
+      .then(function (res) {
+        return res.json().catch(function () {
+          return null;
+        });
+      })
+      .then(function (data) {
+        if (data && typeof data.count === 'number') handlePresence(data.count);
+        else markPresenceUnknown();
+      })
+      .catch(function () {
+        markPresenceUnknown();
+      });
+  }
+
+  function startPresencePoll() {
+    stopPresencePoll();
+    refreshPresenceFromServer();
+    state.presencePollTimer = setInterval(refreshPresenceFromServer, PRESENCE_POLL_MS);
+  }
+
+  function stopPresencePoll() {
+    if (state.presencePollTimer) {
+      clearInterval(state.presencePollTimer);
+      state.presencePollTimer = null;
+    }
   }
 
   function handleNotice(data) {
@@ -758,6 +791,7 @@
 
   function connect() {
     if (state.suppressReconnect) return;
+    if (!state.pageVisible) return;
     if (state.es) {
       const old = state.es;
       state.es = null;
@@ -823,6 +857,7 @@
     state.reconnectAttempt = 0;
     setConnDot('live');
     startHeartbeat();
+    stopPresencePoll();
     if (wasReconnect) {
       if (state.silentReconnect) {
         state.silentReconnect = false;
@@ -845,6 +880,8 @@
     state.connected = false;
     stopHeartbeat();
     setConnDot('offline');
+    markPresenceUnknown();
+    startPresencePoll();
     if (state.suppressReconnect) return;
     scheduleReconnect();
   }
@@ -899,6 +936,7 @@
       }
     }
     state.connected = false;
+    markPresenceUnknown();
   }
 
   /* ================================================================
@@ -935,31 +973,23 @@
    * ================================================================ */
 
   function onHidden() {
-    clearMessages();
-    if (state.hiddenTimer) clearTimeout(state.hiddenTimer);
-    state.hiddenTimer = setTimeout(function () {
-      state.hiddenTimer = null;
-      if (document.visibilityState !== 'hidden') return;
-      state.suppressReconnect = true;
-      disconnectStream();
-      clearMessages();
-      setConnDot('offline');
-    }, HIDDEN_DISCONNECT_MS);
+    state.pageVisible = false;
+    // 切走立刻离席，人数马上减少；消息留在本页内存，未到消散时间回来还能看见
+    state.suppressReconnect = true;
+    disconnectStream();
+    setConnDot('offline');
+    startPresencePoll();
+    tick();
   }
 
   function onVisible() {
-    if (state.hiddenTimer) {
-      clearTimeout(state.hiddenTimer);
-      state.hiddenTimer = null;
-    }
-    // 隐藏期间可能到达的消息也一并清掉（不保留任何不可见期间的记录展示）
-    clearMessages();
-    if (state.suppressReconnect) {
-      state.suppressReconnect = false;
-      state.reconnectAttempt = 0;
-      showBanner('已重新连接，之前的消息不会补回', BANNER_FLASH_MS, false, true);
-      connect();
-    }
+    state.pageVisible = true;
+    tick();
+    if (!state.started) return;
+    state.suppressReconnect = false;
+    state.reconnectAttempt = 0;
+    state.silentReconnect = true;
+    connect();
   }
 
   function shutdown() {
@@ -970,10 +1000,7 @@
       clearInterval(state.tickTimer);
       state.tickTimer = null;
     }
-    if (state.hiddenTimer) {
-      clearTimeout(state.hiddenTimer);
-      state.hiddenTimer = null;
-    }
+    stopPresencePoll();
     if (state.lockTimer) {
       clearTimeout(state.lockTimer);
       state.lockTimer = null;
@@ -1161,7 +1188,7 @@
 
   function markCopied() {
     if (!dom.copyLinkBtn) return;
-    const original = '复制链接';
+    const original = '复制';
     dom.copyLinkBtn.textContent = '已复制';
     setTimeout(function () {
       if (dom.copyLinkBtn) dom.copyLinkBtn.textContent = original;
@@ -1189,19 +1216,19 @@
     state.userId = randomId();
     applyModeUi();
     updateSelfNick();
+    updateRoomUrl();
     updatePresenceText();
     refreshComposerState();
     updateCopyLinkUi();
     if (!state.tickTimer) {
       state.tickTimer = setInterval(tick, TICK_MS);
     }
-    connect();
-  }
-
-  function onAckConfirm() {
-    markAcked();
-    dom.ackOverlay.hidden = true;
-    assignNickAndStart();
+    if (state.pageVisible) connect();
+    else {
+      state.suppressReconnect = true;
+      setConnDot('offline');
+      startPresencePoll();
+    }
   }
 
   /* ================================================================
@@ -1227,18 +1254,16 @@
     dom.messageArea = $('message-area');
     dom.emptyState = $('empty-state');
     dom.copyLinkBtn = $('copy-link-btn');
+    dom.roomUrl = $('room-url');
     dom.messageList = $('message-list');
     dom.composer = $('composer');
     dom.inputRow = $('input-row');
     dom.input = $('input');
     dom.sendBtn = $('send-btn');
     dom.composerHint = $('composer-hint');
-    dom.ackOverlay = $('ack-overlay');
-    dom.ackBtn = $('ack-btn');
   }
 
   function bindEvents() {
-    dom.ackBtn.addEventListener('click', onAckConfirm);
     if (dom.copyLinkBtn) {
       dom.copyLinkBtn.addEventListener('click', copyRoomLink);
     }
@@ -1324,16 +1349,13 @@
     parseHash();
     bindEvents();
     applyModeUi();
+    updateRoomUrl();
     updatePresenceText();
     updateEmptyState();
     refreshComposerState();
     autoGrow();
-
-    if (isAcked()) {
-      assignNickAndStart();
-    } else {
-      dom.ackOverlay.hidden = false;
-    }
+    state.pageVisible = document.visibilityState !== 'hidden';
+    assignNickAndStart();
   }
 
   if (document.readyState === 'loading') {
