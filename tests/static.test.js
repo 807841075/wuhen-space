@@ -437,9 +437,10 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     assert.match(appSrc, /addEventListener\('visibilitychange'/, '应监听 visibilitychange');
     assert.match(
       appSrc,
-      /function onHidden\(\) \{[\s\S]{0,280}state\.suppressReconnect = true;\s*disconnectStream\(\);/,
-      'onHidden 应立刻断开连接，使人数马上减少'
+      /function onHidden\(\) \{[\s\S]{0,420}state\.suppressReconnect = true;[\s\S]{0,80}postPresence\(\{ away: true \}\);[\s\S]{0,40}disconnectStream\(\);/,
+      'onHidden 应立刻标为切走并断开连接，使人数马上减少'
     );
+    assert.match(appSrc, /function shutdown\(\) \{[\s\S]{0,160}postPresence\(\{ leave: true \}/, '真正离开应提示离开');
     assert.ok(!/function onHidden\(\) \{\s*clearMessages\(\);/.test(appSrc), '切走时不应立刻清空消息');
     assert.match(appSrc, /function onVisible\(\) \{[\s\S]{0,240}connect\(\);/, '回到页面应重新接入');
     assert.match(appSrc, /function markPresenceUnknown\(/, '断线时人数不得停在旧数字');
@@ -448,8 +449,8 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
     assert.match(appSrc, /addEventListener\('beforeunload', shutdown\)/, 'beforeunload 应清理');
     assert.match(
       appSrc,
-      /function shutdown\(\) \{\s*state\.suppressReconnect = true;\s*disconnectStream\(\);\s*clearMessages\(\);/,
-      'shutdown 应断开连接并清空消息'
+      /function shutdown\(\) \{\s*state\.suppressReconnect = true;\s*postPresence\(\{ leave: true \}, true\);\s*disconnectStream\(\);\s*clearMessages\(\);/,
+      'shutdown 应提示离开、断开连接并清空消息'
     );
     assert.match(appSrc, /e\.persisted[\s\S]{0,120}location\.reload\(\)/, 'bfcache 恢复应强制重载');
   });

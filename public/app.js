@@ -943,16 +943,26 @@
    * 心跳
    * ================================================================ */
 
-  function sendPong() {
+  function postPresence(payload, keepalive) {
     if (!state.userId) return;
+    const body = Object.assign({ userId: state.userId }, payload || {});
     fetch('/api/pong', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId: state.userId }),
+      body: JSON.stringify(body),
       cache: 'no-store',
+      keepalive: keepalive === true,
     }).catch(function () {
       /* 心跳失败不影响主流程，由 SSE 断线检测兜底 */
     });
+  }
+
+  function sendPong() {
+    if (!state.pageVisible) {
+      postPresence({ away: true });
+      return;
+    }
+    postPresence();
   }
 
   function startHeartbeat() {
@@ -974,10 +984,12 @@
 
   function onHidden() {
     state.pageVisible = false;
-    // 切走立刻离席，人数马上减少；消息留在本页内存，未到消散时间回来还能看见
+    // 切走立刻离席，人数马上减少；不提示离开。消息留在本页内存。
     state.suppressReconnect = true;
+    postPresence({ away: true });
     disconnectStream();
     setConnDot('offline');
+    startHeartbeat();
     startPresencePoll();
     tick();
   }
@@ -994,6 +1006,7 @@
 
   function shutdown() {
     state.suppressReconnect = true;
+    postPresence({ leave: true }, true);
     disconnectStream();
     clearMessages();
     if (state.tickTimer) {
