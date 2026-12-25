@@ -372,6 +372,18 @@ describe('静态托管 / 无痕约束 / 前端代码级核对', () => {
 
   /* ---------------- 5. 前端行为（代码级核对，未做真实浏览器 E2E） ---------------- */
 
+  it('输入框隐藏系统默认控件：无调整手柄、无数字步进箭头、无滚动条按钮', () => {
+    assert.match(cssSrc, /textarea\s*\{[^}]*resize:\s*none/s, 'textarea 应禁止调整大小');
+    assert.match(cssSrc, /\.input\s*\{[^}]*resize:\s*none/s, '消息输入框应禁止调整大小');
+    assert.match(cssSrc, /\.input\s*\{[^}]*overflow:\s*hidden/s, '消息输入框默认不露出滚动条');
+    assert.match(cssSrc, /::-webkit-resizer/, '应隐藏 textarea 调整手柄');
+    assert.match(cssSrc, /::-webkit-inner-spin-button/, '应隐藏数字输入上下箭头');
+    assert.match(cssSrc, /::-webkit-outer-spin-button/, '应隐藏数字输入外侧箭头');
+    assert.match(cssSrc, /\.input::-webkit-scrollbar-button/, '应隐藏输入框滚动条上下箭头');
+    assert.match(cssSrc, /appearance:\s*none/, '应去掉系统默认控件外观');
+    assert.match(appSrc, /overflowY = el\.scrollHeight > 120 \? 'auto' : 'hidden'/, '未写满时输入框保持隐藏滚动');
+  });
+
   it('前端代码级：Enter 发送 / Shift+Enter 换行 / 中文输入法合成态不误发', () => {
     assert.match(appSrc, /e\.key === 'Enter' && !e\.shiftKey/, '应只在非 Shift+Enter 时发送');
     assert.match(appSrc, /e\.isComposing \|\| e\.keyCode === 229/, '应兼容中文输入法合成态');

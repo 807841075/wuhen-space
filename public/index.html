@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="referrer" content="no-referrer" />
   <meta name="robots" content="noindex, nofollow" />
-  <meta name="theme-color" content="#161310" />
+  <meta name="theme-color" content="#2a2521" />
   <title>无痕空间</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="/style.css" />
@@ -41,14 +41,16 @@
     <!-- 消息区（仅本轮，可滚动） -->
     <main id="message-area" class="message-area" aria-live="polite" aria-label="消息区">
       <div id="empty-state" class="empty-state">
-        <p id="empty-kicker" class="empty-kicker">房间还很安静</p>
-        <p id="empty-copy" class="empty-copy">还没有人说话。消息大约 60 秒后消散。把当前链接发给对方，就可以在这里见面。</p>
-        <button id="copy-link-btn" class="copy-link-btn" type="button">复制链接</button>
+        <div class="empty-panel">
+          <p id="empty-kicker" class="empty-kicker">房间还很安静</p>
+          <p id="empty-copy" class="empty-copy">还没有人说话。消息大约 60 秒后消散。把当前链接发给对方，就可以在这里见面。</p>
+          <button id="copy-link-btn" class="copy-link-btn" type="button">复制链接</button>
+        </div>
       </div>
       <ul id="message-list" class="message-list"></ul>
     </main>
 
-    <!-- 底部输入区 -->
+    <!-- 底部输入区：输入与发送同一组控件 -->
     <footer id="composer" class="composer">
       <div id="input-row" class="input-row">
         <textarea

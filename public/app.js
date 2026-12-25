@@ -31,14 +31,14 @@
   const EMPTY_KICKER_DISSOLVED = '这一轮已经散了';
 
   const AVATAR_COLORS = [
-    '#c9844a',
-    '#b56b4a',
-    '#8faf7a',
-    '#c4a06a',
-    '#a67c62',
-    '#7f9a86',
-    '#c27a6a',
-    '#9a8468',
+    '#6f675e',
+    '#7a6a5c',
+    '#5f6b5a',
+    '#6a6254',
+    '#5c5852',
+    '#6d5f58',
+    '#58625c',
+    '#74685c',
   ];
 
   // 常见、无攻击性的金庸小说人物名；均不超过 12 字。仅用于本次页面内存中的自动昵称。
@@ -474,12 +474,20 @@
    * 发送
    * ================================================================ */
 
+  function updateSendReady() {
+    if (!dom.sendBtn || !dom.input) return;
+    const ready = !dom.sendBtn.disabled && String(dom.input.value || '').trim() !== '';
+    dom.sendBtn.classList.toggle('is-ready', ready);
+    if (dom.inputRow) dom.inputRow.classList.toggle('is-ready', ready);
+  }
+
   function refreshComposerState() {
     const crowded = state.onlineCount > MAX_ONLINE;
     const blocked = state.readonly || crowded;
     dom.inputRow.hidden = state.readonly;
     dom.input.disabled = blocked || state.sendLocked;
     dom.sendBtn.disabled = blocked || state.sendLocked;
+    updateSendReady();
     if (crowded && !state.readonly) {
       setStickyHint('当前人多，已暂停发送');
     } else {
@@ -675,8 +683,12 @@
     const el = dom.input;
     try {
       el.style.height = 'auto';
+      el.style.overflowY = 'hidden';
       const next = Math.min(el.scrollHeight, 120);
       el.style.height = Math.max(46, next) + 'px';
+      // 未到上限时不出现滚动条，避免右侧露出系统上下箭头
+      el.style.overflowY = el.scrollHeight > 120 ? 'auto' : 'hidden';
+      updateSendReady();
     } catch (err) {
       /* 忽略 */
     }
@@ -1282,6 +1294,7 @@
 
     dom.input.addEventListener('input', function () {
       autoGrow();
+      updateSendReady();
     });
 
     dom.bannerRetry.addEventListener('click', retryNow);
@@ -1314,6 +1327,7 @@
     updatePresenceText();
     updateEmptyState();
     refreshComposerState();
+    autoGrow();
 
     if (isAcked()) {
       assignNickAndStart();
